@@ -2778,3 +2778,64 @@ for (const [mode, mount] of Object.entries(mountBothWays)) {
     assert.deepEqual(target.childNodes, []);
   });
 }
+
+// Review of milestone 25 step 3.
+for (const mode of ['fresh mount', 'hydration']) {
+  test(`${mode}: an imported component inside a slot fallback renders and hydrates`, async (t) => {
+    countRowDestroys(t);
+    // Middle renders Counter only inside its fallback; Page passes nothing.
+    const page = '<script>\nimport Middle from "./Middle.wizz";\n</script><main><Middle /></main>';
+    const middle = '<script>\nimport Counter from "./Counter.wizz";\n</script><article><wizz:slot><Counter title="fallback">x</Counter></wizz:slot></article>';
+    const modules = await loadForwardingModules(t, page, middle, slotChildSource);
+    let target;
+    let component;
+    if (mode === 'hydration') {
+      const { html, state } = modules.serverModule.renderComponent();
+      target = deliverMarkup(modules.document, html);
+      const elementsBefore = modules.document.metrics.elements;
+      component = modules.hydrateModule.hydrateComponent(target, {}, state);
+      assert.deepEqual(modules.warnings, []);
+      assert.equal(modules.document.metrics.elements, elementsBefore, 'adoption creates no elements');
+    } else {
+      target = modules.document.makeElement('div');
+      component = modules.freshModule.default(target);
+    }
+    assert.equal(outline(target.childNodes[0]), 'main[article[section[h2["fallback"] div["x" ""] ""] ""]]');
+    await fireEvent(elementsNamed(target, 'h2')[0]);
+    assert.equal(outline(target.childNodes[0]), 'main[article[section[h2["fallback"] ""] ""]]');
+    component.destroy();
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 1, 'the fallback child was destroyed');
+    assert.equal(liveListeners(modules.document), 0);
+    assert.deepEqual(target.childNodes, []);
+  });
+}
+
+test('a discarded slot adoption leaves no parent target bound to the discarded nodes', async (t) => {
+  // The child renders its slot only when `window` is undefined: open on the
+  // server, closed in the browser's fresh remount. A mismatch after the
+  // content adopted makes the child discard the adoption and remount
+  // without calling the parent's make, so only the deferred capture keeps
+  // the parent's target off the discarded text node.
+  const child = '<script>\n  let open = typeof window === "undefined";\n</script>\n<section>{#if open}<div><wizz:slot /></div>{/if}<h2>end</h2></section>';
+  const source = slotParentSource('<Counter><p>{count}</p></Counter><footer on:click={bump}>{count}</footer>');
+  const modules = await loadNestedModules(t, source, child);
+  const { html, state } = modules.render();
+  assert.match(html, /<p data-wizz-id="\d+">0<\/p>/);
+  const tampered = html.replace('<h2>end</h2>', '<h2>tampered</h2>');
+  assert.notEqual(tampered, html);
+  const originalWindow = global.window;
+  global.window = {};
+  t.after(() => { global.window = originalWindow; });
+  const target = deliverMarkup(modules.document, tampered);
+  const deliveredText = elementsNamed(target, 'p')[0].childNodes[0];
+  const component = modules.clientModule.hydrateComponent(target, {}, state);
+  assert.equal(modules.warnings.length, 1);
+  assert.equal(elementsNamed(target, 'p').length, 0, 'the remounted child keeps its slot closed');
+  const writesBefore = modules.document.metrics.textWrites;
+  await fireEvent(elementsNamed(target, 'footer')[0]);
+  assert.equal(textOf(elementsNamed(target, 'footer')[0]), '1');
+  assert.equal(modules.document.metrics.textWrites - writesBefore, 1, 'only the footer is written');
+  assert.equal(deliveredText.nodeValue, '0', 'the discarded node was never written');
+  component.destroy();
+  assert.equal(liveListeners(modules.document), 0);
+});

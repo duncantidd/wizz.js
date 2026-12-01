@@ -80,7 +80,9 @@ function parseTemplate(tokens) {
     if (token.attributes && token.attributes.length > 0) {
       throw compilerDiagnostic(CODES.parser.slotAttributes, `<wizz:slot> does not accept attributes at ${at}.`);
     }
-    if (stack.length === 1) {
+    // Blocks are not elements: a slot inside a root-level {#if} is still
+    // outside the rendered root element.
+    if (!stack.some((node) => node.type === 'Element')) {
       throw compilerDiagnostic(CODES.parser.slotPlacement, `<wizz:slot> must be placed inside an element, not at the template root, at ${at}.`);
     }
     if (stack.some((node) => node.type === 'EachBlock')) {

@@ -1205,3 +1205,24 @@ test('slot content inside an item gets an item-local adopter in the slot object'
   assert.match(adoptItem, /adopt: __wizzItemSlotAdopt_\d+/);
   assert.match(adoptItem, /hydrateRoot\(__wizzNode_\d+, \{ "todo": todo \}, __wizzReadSlice\(__wizzState, "1:" \+ __wizzOrdinal_\d+\), __wizzHeadOwner \+ "\/" \+ "1:" \+ __wizzOrdinal_\d+, __wizzItemSlot_\d+\);/);
 });
+
+// Review of milestone 25 step 3.
+test('a component rendered only inside a slot fallback is imported, with the slice reader and owner path', () => {
+  const source = generateHydratable('<script>\nimport Badge from "./Badge.wizz";\n</script><div><wizz:slot><Badge /></wizz:slot></div>', { componentServerRenderable: { Badge: true } });
+  assert.match(source, /^import \* as __wizzHydrate_Badge from "\.\/Badge\.hydrate\.js";$/m);
+  assert.match(source, /function __wizzReadSlice\(/);
+  assert.match(source, /__wizzHydrate_Badge\.hydrateRoot\(__wizzNode_\d+, \{\}, __wizzSlice_1, __wizzHeadOwner \+ "\/1"\);/);
+});
+
+test('a slot adopter queues its target captures for commit', () => {
+  const source = generateHydratable('<script>\nimport Card from "./Card.wizz";\nlet n = 0;\n</script><main><Card><p>{n}</p></Card></main>', { componentServerRenderable: { Card: true } });
+  const walk = hydrateCreateOf(source);
+  const adopterAt = walk.indexOf('function __wizzSlotAdopt_1(');
+  const adopter = walk.slice(adopterAt, walk.indexOf('} };', adopterAt));
+  assert.match(adopter, /const __wizzSlotTargets = \[\];/);
+  assert.match(adopter, /__wizzSlotTargets\.push\(\(\) => \{ __wizzTarget_1 = __wizzNode_\d+; \}\);/);
+  assert.doesNotMatch(adopter.slice(0, adopter.indexOf('commit()')), /\n\s+__wizzTarget_1 = __wizzNode/, 'nothing is assigned before commit');
+  assert.match(adopter, /commit\(\) \{\n\s+for \(const __wizzCapture of __wizzSlotTargets\) __wizzCapture\(\);/);
+  // Captures outside slot content are still immediate.
+  assert.match(generateHydratable('<script>let n = 0;</script><main><p>{n}</p></main>'), /\n\s+__wizzTarget_1 = __wizzNode_\d+;/);
+});

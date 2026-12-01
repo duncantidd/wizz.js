@@ -79,6 +79,11 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
   // ref can be null when its branch was not delivered.
   let branchTargets = null;
   let branchDepth = 0;
+  // True while a slot adopter is emitted: target captures are queued for its
+  // commit instead of assigned, so an adoption the child discards (its walk
+  // fails, or it never reaches the slot again) leaves no target of this
+  // component bound to the discarded nodes.
+  let deferTargets = false;
 
   const rootNode = templateAST.children.find(node => node.type === 'Element');
   if (!rootNode) {
@@ -352,7 +357,9 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
   // fresh mount, so a target captured before the failure is never read.
   function emitTargetCapture(ref, templateNode) {
     if (!updateTargets.has(templateNode)) return;
-    builder.add(`    ${updateTargets.get(templateNode)} = ${ref};`);
+    builder.add(deferTargets
+      ? `    __wizzSlotTargets.push(() => { ${updateTargets.get(templateNode)} = ${ref}; });`
+      : `    ${updateTargets.get(templateNode)} = ${ref};`);
     if (branchTargets) branchTargets.push(updateTargets.get(templateNode));
   }
 
@@ -682,6 +689,7 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
       .add('  const __wizzPendingListeners = [];')
       .add('  const __wizzPendingAdoptions = [];')
       .add('  const __wizzSlotScope = { lists: [], drop: [], mounts: [], nodes: [] };')
+      .add('  const __wizzSlotTargets = [];')
       .add(`  let ${cursorRef} = __wizzStart;`);
     // A <wizz:slot> forwarded inside this content (`<Panel><wizz:slot />
     // </Panel>`) commits with this content, never with the whole walk: if
@@ -692,7 +700,9 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
     componentAdoptions = [];
     branchTargets = [];
     branchDepth += 1;
+    deferTargets = true;
     componentNode.children.forEach((child) => emitChild(child, '__wizzParent', cursorRef, '__wizzSlotScope', true));
+    deferTargets = false;
     branchDepth -= 1;
     const slotAdoptions = componentAdoptions;
     const slotTargets = branchTargets;
@@ -700,7 +710,8 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
     branchTargets = outerTargets;
     if (slotTargets.length > 0) builder.add(`  __wizzSlotScope.drop.push(() => { ${slotTargets.join(' = ')} = null; });`);
     builder.add('  if (__wizzProblems.length > 0) return null;')
-      .add(`  return { scope: __wizzSlotScope, count: ${cursorRef} - __wizzStart, commit() {`).indent();
+      .add(`  return { scope: __wizzSlotScope, count: ${cursorRef} - __wizzStart, commit() {`).indent()
+      .add('  for (const __wizzCapture of __wizzSlotTargets) __wizzCapture();');
     slotAdoptions.forEach(emitComponentAdoption);
     if (blocks.slots) builder.add('  if (__wizzOwnSlotCommit) __wizzOwnSlotCommit();');
     builder.add('  for (const __wizzPending of __wizzPendingListeners) __wizzPending[3].push(__wizzOn(__wizzPending[0], __wizzPending[1], __wizzPending[2]));')
@@ -1042,7 +1053,8 @@ function componentTagsExist(templateAST, importedNames) {
     if (node.type === 'IfBlock') {
       return (node.consequent || []).some(scan) || (node.alternate || []).some(scan);
     }
-    if (node.type === 'EachBlock') return (node.children || []).some(scan);
+    // Each bodies, and a <wizz:slot>'s fallback content, render tags too.
+    if (node.type === 'EachBlock' || node.type === 'Slot') return (node.children || []).some(scan);
     return false;
   };
   return (templateAST.children || []).some(scan);

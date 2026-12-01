@@ -942,7 +942,8 @@ function renderedImportNames(templateAST, name) {
     if (node.type === 'IfBlock') {
       return (node.consequent || []).some(scan) || (node.alternate || []).some(scan);
     }
-    if (node.type === 'EachBlock') return (node.children || []).some(scan);
+    // Each bodies, and a <wizz:slot>'s fallback content, render tags too.
+    if (node.type === 'EachBlock' || node.type === 'Slot') return (node.children || []).some(scan);
     return false;
   };
   return (templateAST.children || []).some(scan);

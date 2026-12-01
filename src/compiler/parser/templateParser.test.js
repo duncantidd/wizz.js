@@ -561,3 +561,14 @@ test('rejects a second slot, slot attributes, and slots at the root or in each b
   // Inside the head block the head rules apply first.
   assert.equal(code('<wizz:head><wizz:slot /></wizz:head><main></main>')[0], 'WIZZ-P007');
 });
+
+test('a slot inside a root-level block is still outside every element', () => {
+  // Review of milestone 25 step 3: blocks are not elements.
+  assert.throws(
+    () => parseTemplate(tokenize('{#if ready}<wizz:slot />{/if}<div>hi</div>')),
+    (error) => error.code === 'WIZZ-P067' && /not at the template root, at 1:12\./.test(error.message)
+  );
+  assert.throws(() => parseTemplate(tokenize('{#if a}{:else}<wizz:slot>x</wizz:slot>{/if}<div></div>')), (error) => error.code === 'WIZZ-P067');
+  // The rejected slot is not counted, and one inside an element still parses.
+  assert.doesNotThrow(() => parseTemplate(tokenize('<div>{#if ready}<wizz:slot />{/if}</div>')));
+});

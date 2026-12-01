@@ -298,7 +298,7 @@
 // content's children, the holder) only once its whole walk passed, and a
 // mismatch remounts the child inside its root with the parent's `make`. A
 // slot forwarded inside the parent's own slot content commits with that
-// content. Syntax minor: new accepted forms. Output minor: the additive
+// content, and an adopter's target captures wait for its commit too. Syntax minor: new accepted forms. Output minor: the additive
 // module surface above. Modules without slots or slot content are
 // byte-identical apart from the version banner.
 //
