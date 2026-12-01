@@ -302,12 +302,18 @@
 // module surface above. Modules without slots or slot content are
 // byte-identical apart from the version banner.
 //
+// compiler 1.29.1 / syntax 1.9.0 / output 1.16.0: a patch release bump for
+// the CLI. The dev server and the node adapter host serve .xml static files
+// as application/xml (a sitemap was application/octet-stream), and the dev
+// server types static files with the adapter's table. No compiler, syntax,
+// or generated-output change: modules differ only in the version banner.
+//
 // Bump rules: a breaking change to a contract bumps its major version and the
 // compiler's major version. Additive capabilities bump the affected minor
 // version. Fixes bump patch versions. The contract test in version.test.js
 // pins the current values so a bump can only happen deliberately.
 const VERSIONS = Object.freeze({
-  compiler: '1.29.0',
+  compiler: '1.29.1',
   syntax: '1.9.0',
   output: '1.16.0'
 });

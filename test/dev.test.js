@@ -6,6 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { pathToFileURL } = require('node:url');
 const {
+  MIME_TYPES,
   createRequestHandler,
   createSourceSnapshot,
   injectReloadScript,
@@ -1496,4 +1497,57 @@ test('the dev server blocks traversal vectors and output-tree symlinks', async (
   const home = await fetch(`${url}/`);
   assert.equal(home.status, 200);
   assert.equal((await home.text()).includes('DEV-TOPSECRET'), false);
+});
+
+// Static content types: the dev server and the node adapter host serve a file
+// in the output directory with the same Content-Type.
+function adapterMimeTypes() {
+  const { NODE_ADAPTER_HOST_SOURCE } = require('../build');
+  const table = /const MIME_TYPES = \{\n([\s\S]*?)\n\};/.exec(NODE_ADAPTER_HOST_SOURCE);
+  assert.ok(table, 'the adapter host declares a MIME_TYPES table');
+  return Object.fromEntries(table[1].split('\n').map((line) => {
+    const entry = /^\s+'(\.[a-z0-9]+)': '([^']+)',?$/.exec(line);
+    assert.ok(entry, 'unexpected MIME_TYPES line: ' + line);
+    return [entry[1], entry[2]];
+  }));
+}
+
+test('the dev server MIME table matches the node adapter host', () => {
+  assert.deepEqual({ ...MIME_TYPES }, adapterMimeTypes());
+  assert.equal(MIME_TYPES['.xml'], 'application/xml; charset=utf-8');
+  assert.equal(Object.isFrozen(MIME_TYPES), true);
+});
+
+test('serves static files from the output directory with their content type', async (t) => {
+  const projectDirectory = createTemporaryDirectory();
+  t.after(() => fs.rmSync(projectDirectory, { recursive: true, force: true }));
+  writeFile(path.join(projectDirectory, 'index.html'), DOCUMENT_SHELL);
+  fs.mkdirSync(path.join(projectDirectory, 'src'), { recursive: true });
+  writeFile(path.join(projectDirectory, 'src', 'App.wizz'), COUNTER_PAGE);
+
+  const developmentServer = startDevelopmentServer({ projectDirectory, port: 0, logger: createLogger() });
+  t.after(() => developmentServer.close());
+  const url = await developmentServer.listen();
+
+  const distDirectory = path.join(projectDirectory, 'dist');
+  const sitemap = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://example.com/</loc></url></urlset>\n';
+  writeFile(path.join(distDirectory, 'sitemap.xml'), sitemap);
+  writeFile(path.join(distDirectory, 'feeds', 'atom.xml'), '<feed/>');
+  writeFile(path.join(distDirectory, 'robots.txt'), 'User-agent: *\n');
+  writeFile(path.join(distDirectory, 'logo.svg'), '<svg/>');
+  writeFile(path.join(distDirectory, 'data.bin'), 'raw');
+  writeFile(path.join(distDirectory, 'SITEMAP.XML'), '<x/>');
+
+  const sitemapResponse = await fetch(url + '/sitemap.xml');
+  assert.equal(sitemapResponse.status, 200);
+  assert.equal(sitemapResponse.headers.get('content-type'), 'application/xml; charset=utf-8');
+  assert.equal(await sitemapResponse.text(), sitemap, 'served byte for byte, no reload script');
+  assert.equal((await fetch(url + '/feeds/atom.xml')).headers.get('content-type'), 'application/xml; charset=utf-8');
+  assert.equal((await fetch(url + '/robots.txt')).headers.get('content-type'), 'text/plain; charset=utf-8');
+  assert.equal((await fetch(url + '/logo.svg')).headers.get('content-type'), 'image/svg+xml');
+  // Unlisted extensions, and the table's case-sensitive lookup, fall back.
+  assert.equal((await fetch(url + '/data.bin')).headers.get('content-type'), 'application/octet-stream');
+  assert.equal((await fetch(url + '/SITEMAP.XML')).headers.get('content-type'), 'application/octet-stream');
+  // A missing .xml file is a 404, not the document shell.
+  assert.equal((await fetch(url + '/missing.xml')).status, 404);
 });
