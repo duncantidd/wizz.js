@@ -11,6 +11,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added — Nested Blocks Inside `{#each}` Bodies (milestone 25, step 2; compiler 1.27.0 → 1.28.0, syntax 1.7.0 → 1.8.0, output 1.14.0 → 1.15.0)
+
+#### Versions
+
+- Syntax minor: `{#if}` and `{#each}` blocks inside an each body, which used to fail with WIZZ-G005, compile, and an each collection may be a dotted member path. Output minor: list emission changes for every list (below). The module surface (`mountComponent`, `hydrateComponent`, `hydrateRoot`, `{ setProps?, destroy() }`, `renderComponent`) is unchanged. Compiler minor with them; `package.json` moves to 1.28.0 in lockstep.
+- **WIZZ-G005 is retired.** It stays in the catalog, reserved and never reused, and is no longer thrown.
+
+#### Added
+
+- `{#if}`/`{:else}` and `{#each}` blocks nest at any depth inside an each item's root element, with the item variable in scope for their tests, collections, text, attributes, handlers, and props. Blocks nested in an item belong to the item record:
+  - a nested `{#if}` runs on `__wizzIfBlock` with branch makers declared inside the item's create function (`__wizzItemIfMake_<id>_<key>`), so they close over the item variable. Its test is re-evaluated on every item update, whatever its dependencies, and the first branch's child mounts join the item's deferred mounts;
+  - a nested `{#each}` gets its own anchor, records map, and create and update functions inside the item, so every row owns its own inner list, re-read on every item update;
+  - both register disposers in the record's `drop` array: removing a row, closing a branch, or destroying the component releases every inner row, listener, and child instance.
+- Each collections accept a dotted member path: `{#each store.items as item}`, or `{#each group.tags as tag}` inside a row. A top-level member-path list depends on its root name (`store`), so it re-renders when that name is assigned. A `__proto__` path segment is a syntax error (WIZZ-P002); index access and calls stay unsupported.
+- Server rendering renders nested blocks inside items: the taken branch between `<!-- -->` markers and the inner rows in a loop. `assertServerRenderable` gates everything inside the item with the same walk as the rest of the template. Components in nested rows key their state slice and head owner by composed positions (`<componentId>:<outer>:<inner>`, `composeOrdinalSource()`); the inner counter restarts for every outer row, and keys stay digits and colons only.
+- Hydration adopts nested branches and inner rows in place, creating only their anchors. Positions inside an adopted item are counted with cursors (markers are stripped first), and each item element's child count is now checked in full. An adopted branch becomes its block's initial scope record. An inner list's machinery is emitted inside the outer item's adoption function, and its row children read their composed slices. A mismatch anywhere inside falls back once, cleanly.
+- `listScopes.js` (new): `createListEmitter()` is the one list emitter for create() and for the hydration walk's later items, with `describeList()`, `collectionRoot()`, `listDropSource()`, and the item component helpers moved from `domGenerator.js`. `templateParts.js` (new) holds `eventListenerParts()` and `buildComponentPropsSource()`. `domGenerator.js` re-exports all of them for existing callers. `blockScopes.js`: `eachHasBlocks()` and `composeOrdinalSource()`; the `eachHas*()` scans reach through nested branches and lists; `analyzeBlocks()` never numbers if blocks inside items and reports `needsIfHelpers`, so a module whose only if blocks are in items still gets `__wizzIfBlock` and `__wizzDropScope`.
+
+#### Changed
+
+- Every list writes its item text through the text node's own variable instead of `parent.childNodes[index]`, because nested blocks shift sibling positions. Item create and update functions are named `__wizzCreateItem_<id>` and `__wizzUpdateList_<id>` in hydratable modules too (they were `__wizzCreateFreshItem_<id>` and `__wizzHydrateUpdateList_<id>`), and the hydration walk numbers lists from its node counter. List disposers are emitted on one line.
+
+#### Fixed
+
+- A formatted list that was empty at render time (`<ul>\n  {#each xs as x}…{/each}\n</ul>`) failed hydration and fell back to a full client render: with no rows, the whitespace on either side merged into one text node. The server now emits one `<!-- -->` marker in front of an `{#each}` whose previous and next siblings are both text. Lists without text on both sides render exactly as before.
+
+#### Tests
+
+- `listScopes.test.js` and `templateParts.test.js` (new) pin shape detection, the one-root rule, member-path roots, disposer and removal sources, prop validation (`__proto__`, children, `on:`), unique nested names, and parseable emitted code.
+- `domGenerator.test.js`, `hydrationGenerator.test.js`, `serverGenerator.test.js`, `blockScopes.test.js`, and `componentGenerator.test.js` pin the nested emission: item-local makers and lists, item-update re-tests and re-reads, deferred mounts through branches, branch-nested anchors, adopted scopes and cursors, composed ordinals, the gate inside nested blocks (G003, G012, G015, G021), the text-run marker, member-path dependencies, and helper emission. `templateParser.test.js` and `dependencyAnalyzer.test.js` cover member paths and their refusals.
+- `test/hydration.test.js` runs every behavior on a fresh mount and on adopted server markup: branches switching inside rows, inner lists growing through a listener that reads both item variables, keyed moves keeping nested nodes, row removal and parent destroy releasing every nested listener, keyless reuse by position, if-in-if inside a row, the documented row contract for tests that read other state, and components inside nested rows and row branches (state kept across moves, destroy counts). Hydration-only tests cover zero-creation adoption of nested blocks, composed slice routing, clean fallbacks for a mismatch inside a nested branch and inside an inner row, and empty formatted lists at the top level and inside a row.
+- `test/benchmarks.test.js` adds `benchmark-nested.wizz`: 100 rows with a branch each and 500 inner rows mount with exact element and listener counts; flipping every branch creates exactly the 550 elements and 500 listeners of the opened branches and releases the 500 of the closed ones; a keyed reverse creates nothing and moves inner lists intact; destroy balances every listener.
+- `scripts/mcpTools.test.js`: the G005 limit cases become compile-success checks, the member-collection case becomes a computed-collection case, and the contract text is pinned for nested blocks.
+
+#### Docs
+
+- README: a "Nested blocks in rows" section with a grouped-list example, member-path collections in the Lists rules, and the server-renderable surface (which also still said each bodies take no components). The template limits table (`TEMPLATE_LIMITS`, regenerated into the README), the MCP `language_contract` text, the compiler, generator, and parser READMEs, and `STRUCTURE.md` describe the new forms and modules.
+
 ### Added — Components Inside `{#each}` Bodies (milestone 25, step 1; compiler 1.26.0 → 1.27.0, syntax 1.6.0 → 1.7.0, output 1.13.1 → 1.14.0)
 
 #### Versions

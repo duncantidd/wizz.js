@@ -245,14 +245,40 @@
 // byte-identical apart from the version banner. The module surface is
 // unchanged.
 //
+// compiler 1.28.0 / syntax 1.8.0 / output 1.15.0: milestone 25 step 2,
+// `{#if}` and `{#each}` blocks nested inside `{#each}` bodies at any depth.
+// WIZZ-G005 is retired (kept in the catalog, never reused or thrown). An
+// each collection may also be a dotted member path (`store.items`, or
+// `row.cells` inside a row), so a nested list can read a field of its item;
+// a top-level member-path list re-renders when its root name is assigned,
+// and a `__proto__` segment is a syntax error. Blocks nested in an item
+// belong to the item record (listScopes.js): a nested `{#if}` runs on
+// `__wizzIfBlock` with branch makers declared inside the item's create
+// function, and a nested `{#each}` gets its own records, create, and update
+// functions inside the item. Both re-run on every item update (rows still
+// update only when their collection is assigned) and are released through
+// the record's `drop` array. The server renders the taken branch and the
+// inner rows; components in nested rows key their slices and head owners by
+// composed positions (`<componentId>:<outer>:<inner>`, digits and colons
+// only). The hydration walk adopts nested branches and inner rows with
+// cursor-counted positions (and now checks each item element's child count
+// in full), creating only anchors. Syntax minor: template forms that used to
+// be rejected compile. Output minor: every list's item text is written
+// through its node variable rather than a child index, create() and the
+// hydration walk's later items share one emitter (`__wizzCreateItem_<id>`
+// and `__wizzUpdateList_<id>` in both), list disposers are emitted on one
+// line, and the server separates the text runs around an `{#each}` with one
+// `<!-- -->` marker when both neighbours are text (an empty formatted list
+// used to merge them and fail hydration). The module surface is unchanged.
+//
 // Bump rules: a breaking change to a contract bumps its major version and the
 // compiler's major version. Additive capabilities bump the affected minor
 // version. Fixes bump patch versions. The contract test in version.test.js
 // pins the current values so a bump can only happen deliberately.
 const VERSIONS = Object.freeze({
-  compiler: '1.27.0',
-  syntax: '1.7.0',
-  output: '1.14.0'
+  compiler: '1.28.0',
+  syntax: '1.8.0',
+  output: '1.15.0'
 });
 
 module.exports = { VERSIONS };

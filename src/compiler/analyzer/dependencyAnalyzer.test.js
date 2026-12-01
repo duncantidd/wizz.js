@@ -173,3 +173,10 @@ test('dependency order follows the source left to right across every node type',
   ));
   assert.deepEqual(payload.template.children[0].children[0].dependencies, ['e', 'd', 'c', 'b', 'a', 'g']);
 });
+
+test('a member-path each collection depends on its root identifier', () => {
+  const template = analyzeDependencies(parseComponent('<script>let store = { items: [] }; const fixed = { items: [] };</script><main><ul>{#each store.items as item}<li>{item}</li>{/each}</ul><ol>{#each fixed.items as item}<li>{item}</li>{/each}</ol></main>')).template;
+  const [list, fixedList] = template.children[0].children;
+  assert.deepEqual(list.children[0].dependencies, ['store']);
+  assert.deepEqual(fixedList.children[0].dependencies, []);
+});

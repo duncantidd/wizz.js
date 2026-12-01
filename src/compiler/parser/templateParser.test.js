@@ -514,3 +514,23 @@ test('bounds template nesting with a located depth diagnostic', () => {
   assert.match(floodError?.message || '', /Template nesting exceeds the maximum depth of 256/);
   assert.equal(floodError.code, 'WIZZ-P054');
 });
+
+test('each collections accept a member path and refuse __proto__ segments', () => {
+  const block = parseTemplate(tokenize('<ul>{#each store.lists.items as item (item.id)}<li></li>{/each}</ul>')).children[0].children[0];
+  assert.deepEqual([block.collection, block.item, block.key], ['store.lists.items', 'item', 'id']);
+  for (const collection of ['x.__proto__', '__proto__.y', 'a.', '.a', 'a..b', 'a[0]', 'a.0']) {
+    assert.throws(
+      () => parseTemplate(tokenize(`<ul>{#each ${collection} as item}<li></li>{/each}</ul>`)),
+      (error) => error.code === 'WIZZ-P002',
+      collection
+    );
+  }
+});
+
+test('each bodies parse nested if and each blocks', () => {
+  const block = parseTemplate(tokenize('<ul>{#each rows as row}<li>{#if row.on}<b>a</b>{:else}<i>b</i>{/if}{#each row.cells as cell}<td>{cell}</td>{/each}</li>{/each}</ul>')).children[0].children[0];
+  const [nestedIf, nestedEach] = block.children[0].children;
+  assert.equal(nestedIf.type, 'IfBlock');
+  assert.equal(nestedIf.alternate[0].name, 'i');
+  assert.deepEqual([nestedEach.type, nestedEach.collection, nestedEach.item], ['EachBlock', 'row.cells', 'cell']);
+});

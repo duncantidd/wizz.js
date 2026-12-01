@@ -1,0 +1,19 @@
+<script>
+  let groups = Array.from({ length: 100 }, (unused, g) => ({
+    id: g,
+    open: g % 2 === 0,
+    cells: Array.from({ length: 10 }, (alsoUnused, c) => ({ id: c, label: 'c' + c }))
+  }));
+
+  function toggleAll() {
+    groups = groups.map((group) => ({ id: group.id, open: !group.open, cells: group.cells }));
+  }
+
+  function reverse() {
+    groups = [...groups].reverse();
+  }
+
+  function pick() {}
+</script>
+
+<main><button on:click={toggleAll}>Toggle</button><button on:click={reverse}>Reverse</button><ul>{#each groups as group (group.id)}<li><b>{group.id}</b>{#if group.open}<ol>{#each group.cells as cell (cell.id)}<i on:click={pick}>{cell.label}</i>{/each}</ol>{/if}</li>{/each}</ul></main>
