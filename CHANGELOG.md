@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Docs — Milestone 27 planned (Close the Agent Verification Loop)
+
+- `ROADMAP.md` gains milestone 27, which plans nine steps: a shared minimal DOM, plus MCP tools to read, render, and simulate components (render and simulate gated behind a new `--allow-exec` opt-in, in a resource-capped child process); diagnostic `hint`/`fix` fields; `explain_diagnostic`/`wizz explain`; `wizz check`; a `dev_status` tool; and agent entry points for app authors (`AGENTS.md` split by audience and scaffolded by `wizz init`, plus `llms.txt`). Planning only, so no code or version changes.
+
 ### Added — Component Tags at the Template Root (milestone 25, step 4; compiler 1.29.1 → 1.30.0, syntax 1.9.0 → 1.10.0, output 1.16.0 → 1.17.0)
 
 #### Versions

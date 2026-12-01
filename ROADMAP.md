@@ -431,6 +431,71 @@ Version impact: compiler minor (new analyzer warning). Syntax and output are unc
 
 Implementation notes: the detection lives in `assignmentInterceptor.js` beside the WIZZ-G026 analysis, sharing its tokenizer, statement-start tracking, and shadowing; `findUnscheduledChanges()` returns both findings from one scan and `untrackedWarnings.js` turns them into records. Member assignment was confirmed to schedule an update (the rewriter instruments `user.name = x` with the root name), and that is now pinned and documented. Conservative assumptions, documented in code and README: "the same function body" is read as the outermost function enclosing the call, so a later assignment in a nested callback (`setTimeout(() => { items = items; })`) or after a synchronous callback that made the call silences the warning; any later mutation of the name counts, including an untracked one that WIZZ-G026 already reports; calls at the script's top level are never reported because they run before the first render; props are excluded because they are read-only and reassignment is not their fix. Done-when status: the README teaches both idioms in the `{#each}` row and a new "Arrays and objects" subsection, mounted tests pin the keyed, keyless, `length`, and member-write semantics, and `items.push(x)` with no following assignment produces a located WIZZ-G027 warning in build output, `compile().warnings`, and MCP diagnostics. Shipped as compiler 1.26.0 (syntax 1.6.0, output 1.13.1: the review of this milestone unified the rewriter's parameter detection with the new function-scope rule, which removed spurious update calls for parameters of generators, computed and reserved-word methods, and contextually-named functions).
 
+## 27. Close the Agent Verification Loop
+
+**Goal:** Milestones 19 and 22 made Wizz legible to AI agents. Diagnostics carry stable codes, the build has a JSON envelope, and `wizz mcp` serves the language contract and a compile-gated write. An agent can now find out whether a component *compiles*. It still cannot find out whether the component *does the right thing*, and it cannot see the code it edits. The language's main trap is code that compiles but never updates the DOM (the README's **Silent** rows, WIZZ-G026/G027), and that trap sits exactly in this gap. Close the loop so an agent can **read** a component, **render** it, **interact** with it, see the DOM change, and **apply** a fix the compiler proposes, without a browser. Also cut the context an agent needs before it starts. The dependency stays one-directional: tooling → compiler. The compiler gains data fields, never an AI runtime.
+
+Suggested order (each step ships on its own):
+
+1. **A shared minimal DOM.** The minimal DOM that the mounted tests run against is copied across several test files today (`test/endToEnd.test.js`, `test/runtime.test.js`, `test/componentImports.test.js`, and generator tests). Extract one zero-dependency implementation into a shipped tooling module, for example `scripts/minimalDom.js`. Then point the existing tests at it so that the tests and the tools exercise the same DOM. This step changes no behavior. It is the base for steps 4 and 5.
+2. **`read_component`, a read-only MCP tool.** It returns the text of a project file, so an agent with only MCP access is no longer editing blind. Use the existing path guards: lexical and realpath containment, and refusal of managed trees. Apply an extension allowlist (`.wizz`, `.js`, `.mjs`, `.css`, `.html`, `.json`) and the 256 KiB cap. **Always refuse `.env*` files, `.env.server` above all, whatever the flags.** The secrets rule from milestone 21 must not be breakable over the wire. No `--allow-write` is needed.
+3. **Fix data in diagnostic records.** Records gain two optional fields: `hint` (one sentence naming the working pattern) and `fix` (`{ line, column, endLine, endColumn, replacement }` edits in source coordinates). Emit `fix` only where the correction is mechanical and cannot change meaning. Start with WIZZ-G027 (insert `name = name;` after the mutating call) and WIZZ-P021 (remove the void element's closing tag). Codes whose fix needs judgment, such as WIZZ-G026, get a `hint` and no `fix`. The fields are additive, so the envelope stays `wizz-build-diagnostics@1`. Document that consumers must ignore unknown fields. The VS Code extension offers `fix` as a quick-fix.
+4. **`render_component`, an MCP tool.** It compiles a project file or inline source with `compileServer()` and props given as JSON, then returns the server HTML, the server-renderability verdict, and the compile warnings.
+5. **`simulate_component`, an MCP tool.** It mounts the component against the step 1 DOM, applies an ordered list of actions (`{ "event": "click", "target": "<selector>" }`, `{ "input": "<selector>", "value": "…" }`, `{ "setProps": {…} }`), and returns the serialized DOM after mount and after each action. It also returns uncaught errors and whether `destroy()` left listeners attached. This is the tool that catches **Silent** non-updates: an agent clicks the button and sees that nothing changed.
+6. **`explain_diagnostic` and `wizz explain <code>`.** Given a code, these return what the condition means, a minimal wrong example, a minimal right example, and whether the code is retired. They let an agent fetch one entry instead of the whole `language_contract`. The explanations live tooling-side, for example in `scripts/diagnosticExplanations.js`, so the compiler stays small. A drift test fails when any catalog code, retired codes included, has no entry, or when an example's compile result does not match: the wrong example must raise that code, and the right example must compile clean.
+7. **`wizz check [--json]`.** It compiles every component and writes nothing (the CLI form of `component_diagnostics` with `all`). It exits non-zero on any error-severity record and is meant for pre-commit hooks and CI. It follows the established parse discipline: no positionals besides an optional input directory, and unknown flags rejected.
+8. **`dev_status`, an MCP tool.** After each rebuild, `wizz dev` writes its last result (the build envelope plus a timestamp and its port) to `dist/.wizz/dev-status.json`. The tool reads that file and reports absent or stale status honestly. Watch-mode errors today reach only a terminal the agent may not have. *(Conservative assumption: a status file under the already-managed `dist/` tree. That avoids a second channel on the dev server's stdout and adds no new writable location.)*
+9. **Agent entry points for app authors.**
+   - **Repository `AGENTS.md`.** Split it by audience. Framework contributors are sent to `CLAUDE.md`. Agents building apps *with* Wizz are told to run `wizz mcp`, read `language_contract` first, and check the Silent rows.
+   - **`AGENTS.md` in new projects.** `wizz init` writes the app-author version into both the sample and bare templates, keeping init's never-overwrite and all-or-nothing refusals.
+   - **`llms.txt`.** Ship one at the repository root that points to a condensed language card. Generate the card from the same source as `language_contract` and `TEMPLATE_LIMITS`, so a test can pin them against each other.
+
+**Security review:** steps 4 and 5 run author script. Rendering a component runs its `<script>`, which `build_project` and `component_diagnostics` never do. Treat that as code execution, not as analysis:
+- Gate both tools behind a new explicit startup opt-in, `--allow-exec`, with the same discipline as `--allow-write`. Without it, they refuse with guidance.
+- Run each render or simulation in a child Node process, never in the MCP server process. Apply a wall-clock timeout, a heap cap (`--max-old-space-size`), no inherited environment beyond `PATH`, and the cwd set to the project root. Where the running Node supports the permission model, deny filesystem writes, child processes, and workers. Document that a child process with permission flags is a containment measure, not a sandbox.
+- Do not use `vm` as a boundary.
+- Keep the child's stdout off the protocol stream.
+- Cap the serialized DOM at a fixed size and truncate it with a marker.
+- Strip `__proto__` keys from props JSON and action lists. Build no objects keyed by author-controlled names.
+- Escape DOM serialization the same way as server output.
+
+`read_component` must pass the full symlink-escape test table from milestone 22.
+
+**Test adjacent to the code:**
+- `scripts/mcpTools.test.js`: every new tool's happy and refusal paths, the `.env*` refusal under every spelling and through symlinks, and the `--allow-exec` gate.
+- A spawned test of the exec child: an infinite loop is killed at the timeout, a memory bomb is capped, a write attempt is denied where the permission model exists, and stdout purity holds throughout.
+- `simulate_component`: a G027-shaped component shows no DOM change after the click, and its fixed form shows the change; leak reporting is checked after `destroy()`.
+- `scripts/cli.test.js`: `check` and `explain` parsing and exit codes.
+- Fix tests that apply each emitted `fix` and recompile clean.
+- Init tests for `AGENTS.md` in both templates.
+- `packaging.test.js` allowlist updates for every new shipped file.
+
+**Docs:**
+- README: the MCP tool table and security posture (including `--allow-exec`), the CLI enumeration and CLI Stability list, and the diagnostics section (`hint`/`fix`).
+- `STRUCTURE.md`, the dev server notes, and the `language_contract` text.
+- `CHANGELOG.md`.
+
+**Done when:** a fresh agent session, given only `wizz mcp --root <project> --allow-write --allow-exec`, can complete this loop:
+1. Read an existing component.
+2. Introduce a `items.push(x)` handler.
+3. Receive WIZZ-G027 with a `fix`.
+4. Run `simulate_component` and see that the click changed nothing.
+5. Apply the fix.
+6. Re-simulate and see the new row.
+7. Render the page server-side.
+
+All of this happens without a browser, without reading any `.env*` file, and with every byte of stdout a JSON-RPC message. Separately, `wizz check --json` fails a broken project in CI, and a project made by `wizz init` contains an `AGENTS.md` that points agents at the MCP server.
+
+**Version impact:**
+- **Compiler minor.** Diagnostic records gain `hint`/`fix`. The tooling surface grows with new MCP tools, `--allow-exec`, `wizz check`, and `wizz explain`. The package moves in lockstep.
+- **Syntax and output unchanged.** No grammar or generated-module change.
+- The `language_contract` drift guard needs review for the new text.
+
+**Out of scope, deliberately:**
+- **A `run_tests` tool.** Wizz has no testing contract for *applications*, so a tool would have nothing stable to run. Defining that contract is its own milestone, and step 1's shipped DOM is its natural base.
+- **MCP resources and prompts.** These remain out, as in milestone 22.
+- **Browser-backed rendering.** It would need a dependency or a browser install.
+
 ## Later Ecosystem Work
 
 Milestones 17, 18, and 19 were the runway for this work: milestone 17 gave component state a persistent, cross-tab surface, milestone 18 made the framework a downloadable, CI-gated artifact, and milestone 19 defined the canonical project shape and a machine-readable diagnostics surface, so tooling builds on documented contracts instead of repository internals. Milestone 22 completed the MCP item this section carried.
