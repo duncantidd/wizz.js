@@ -26,6 +26,8 @@ const EXPECTED_PATHS = [
   'src/pages/Home.wizz',
   'src/components/Counter.wizz',
   'src/components/Card.wizz',
+  'src/components/Layout.wizz',
+  'src/components/TodoItem.wizz',
   'src/server/api/health.js'
 ];
 
@@ -159,6 +161,10 @@ test('the scaffolded project serves / and /home with SSR state and builds cleanl
     const homeHtml = await homeResponse.text();
     assert.match(homeHtml, /The Home page/);
     assert.match(homeHtml, /Back to the start page/);
+    // Milestone 25: the page's root is the Layout (its <main> is the page
+    // root), and the todos render through TodoItem row components.
+    assert.match(homeHtml, /<div id="app"><main[^>]*>\s*<section class="page"/);
+    assert.equal((homeHtml.match(/<li class="todo/g) || []).length, 3);
     assert.match(homeHtml, /application\/wizz-state/);
 
     // The scaffolded server API handler runs inside the dev server, and its
@@ -180,7 +186,7 @@ test('the scaffolded project serves / and /home with SSR state and builds cleanl
     path.join(projectDirectory, 'dist'),
     logger
   );
-  assert.deepEqual(buildResult, { compiledCount: 4, failedCount: 0 });
+  assert.deepEqual(buildResult, { compiledCount: 6, failedCount: 0 });
 
   const manifest = fs.readFileSync(path.join(projectDirectory, 'dist', 'runtime', 'routes.js'), 'utf8');
   assert.match(manifest, /"routePath": "\/"/);
@@ -190,11 +196,13 @@ test('the scaffolded project serves / and /home with SSR state and builds cleanl
 
   // Component styles were extracted and linked from the copied shell. The
   // showcase App.wizz itself has no scoped style block — it leans on the
-  // global App.css — so only the three styled components contribute.
+  // global App.css — so only the five styled components contribute.
   const stylesheet = fs.readFileSync(path.join(projectDirectory, 'dist', 'wizz.css'), 'utf8');
   assert.match(stylesheet, /\/\* pages\/Home\.wizz \*\//);
   assert.match(stylesheet, /\/\* components\/Counter\.wizz \*\//);
   assert.match(stylesheet, /\/\* components\/Card\.wizz \*\//);
+  assert.match(stylesheet, /\/\* components\/Layout\.wizz \*\//);
+  assert.match(stylesheet, /\/\* components\/TodoItem\.wizz \*\//);
   const shell = fs.readFileSync(path.join(projectDirectory, 'dist', 'index.html'), 'utf8');
   assert.match(shell, /href="\/wizz\.css"/);
 

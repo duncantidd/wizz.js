@@ -88,7 +88,7 @@ test('project_overview surveys the scaffolded project', async () => {
   assert.equal(files['pages/Home.wizz'], '/home');
   assert.equal(files['components/Counter.wizz'], null);
   assert.deepEqual(structured.apiRoutes, [{ routePath: '/api/health', filePath: 'server/api/health.js' }]);
-  assert.match(text, /Components: 4/);
+  assert.match(text, /Components: 6/);
   assert.match(text, /\/api\/health/);
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -116,7 +116,7 @@ test('project_overview honors an inputDirectory override and reports a missing o
   const root = createProjectFixture();
   const registry = createRegistry(root);
   const nested = await registry.call('project_overview', { inputDirectory: 'src/components' });
-  assert.deepEqual(nested.structured.components.map((component) => component.file).sort(), ['Card.wizz', 'Counter.wizz']);
+  assert.deepEqual(nested.structured.components.map((component) => component.file).sort(), ['Card.wizz', 'Counter.wizz', 'Layout.wizz', 'TodoItem.wizz']);
   const missing = await registry.call('project_overview', { inputDirectory: 'src/nowhere' });
   assert.equal(missing.structured.components.length, 0);
   assert.match(missing.structured.discoveryError, /ENOENT|no such file/i);
@@ -192,9 +192,9 @@ test('build_project returns the machine-readable envelope for the scaffolded pro
   const { structured, text } = await registry.call('build_project', {});
   assert.equal(structured.format, 'wizz-build-diagnostics@1');
   assert.equal(structured.ok, true);
-  assert.equal(structured.compiledCount, 4);
+  assert.equal(structured.compiledCount, 6);
   assert.equal(structured.failedCount, 0);
-  assert.equal(structured.files.length, 4);
+  assert.equal(structured.files.length, 6);
   assert.ok(fs.existsSync(path.join(root, 'dist', 'App.js')));
   assert.match(text, /succeeded/);
   fs.rmSync(root, { recursive: true, force: true });
