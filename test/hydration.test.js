@@ -2488,3 +2488,35 @@ test('a formatted list hydrates when it is empty, at the top level and inside a 
   assert.equal(outline(elementsNamed(target, 'ol')[0]), 'ol[li["\\n    " b["2"] "" "\\n  "] ""]');
   component.destroy();
 });
+
+// Review of milestone 25 step 2.
+test('consecutive empty lists between text runs hydrate and fill in place', async (t) => {
+  // Two empty lists render nothing, so the text before the first and after
+  // the last would merge; the server separates them with one marker.
+  const source = '<script>\nlet a = [];\nlet b = [];\nfunction fill() { a = [1]; b = [2, 3]; }\n</script>'
+    + '<main on:click={fill}><div>\n  {#each a as x}<span>{x}</span>{/each}{#each b as y}<b>{y}</b>{/each}\n</div></main>';
+  const { document, clientModule, warnings, render } = await loadGeneratedModules(t, source);
+  const { html, state } = render();
+  assert.match(html, /<div[^>]*>\n  <!-- -->\n<\/div>/);
+  const target = deliverMarkup(document, html);
+  const component = clientModule.hydrateComponent(target, {}, state);
+  assert.deepEqual(warnings, []);
+  await fireEvent(target.childNodes[0]);
+  assert.equal(outline(elementsNamed(target, 'div')[0]), 'div["\\n  " span["1"] "" b["2"] b["3"] "" "\\n"]');
+  component.destroy();
+});
+
+for (const [mode, mount] of Object.entries(mountBothWays)) {
+  test(`${mode}: a nested list may reuse its row's item name`, async (t) => {
+    // The inner `item` shadows the outer one only inside the inner body;
+    // its collection is read from the outer binding on every target.
+    const source = '<script>\nlet rows = [{ id: 1, item: "x", cells: ["a", "b"] }];\nfunction grow() { rows = [{ id: 1, item: "y", cells: ["a", "b", "c"] }]; }\n</script>'
+      + '<main on:click={grow}><ul>{#each rows as item (item.id)}<li><b>{item.item}</b>{#each item.cells as item}<i>{item}</i>{/each}</li>{/each}</ul></main>';
+    const { target, component } = await mount(t, source);
+    assert.equal(outline(elementsNamed(target, 'ul')[0]), 'ul[li[b["x"] i["a"] i["b"] ""] ""]');
+    await fireEvent(target.childNodes[0]);
+    assert.equal(outline(elementsNamed(target, 'ul')[0]), 'ul[li[b["y"] i["a"] i["b"] i["c"] ""] ""]');
+    component.destroy();
+    assert.deepEqual(target.childNodes, []);
+  });
+}

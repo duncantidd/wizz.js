@@ -369,10 +369,11 @@ function generateServerComponent(astPayload, options = {}) {
   // Position counter of the each item being emitted (null outside items).
   let itemOrdinal = null;
   let eachCounter = 0;
+  let listCounter = 0;
 
   function emitChildren(builder, children) {
     let previousWasTextLike = false;
-    children.forEach((child, index) => {
+    children.forEach((child) => {
       // Adjacent text-like children would merge into one DOM text node when
       // the browser parses the delivered markup, breaking the positional
       // childNodes targeting used by reactive updates. An empty comment
@@ -381,15 +382,12 @@ function generateServerComponent(astPayload, options = {}) {
       if (isTextLike(child) && previousWasTextLike) {
         builder.add("__wizzParts.push('<!-- -->');");
       }
-      // An each block between two text-like siblings renders nothing when
-      // its collection is empty, which would merge them the same way (the
-      // whitespace around a formatted `{#each}` is the common case). One
-      // marker in front of the block keeps them apart either way.
-      if (child.type === 'EachBlock' && previousWasTextLike && children[index + 1] && isTextLike(children[index + 1])) {
-        builder.add("__wizzParts.push('<!-- -->');");
-      }
       emitNode(builder, child);
-      previousWasTextLike = isTextLike(child);
+      // An each block renders nothing when its collection is empty, so the
+      // text before it stays "previous" for the text after it, across any
+      // number of consecutive lists (the whitespace around a formatted
+      // `{#each}` is the common case). The marker above then separates them.
+      if (child.type !== 'EachBlock') previousWasTextLike = isTextLike(child);
     });
   }
 
@@ -440,8 +438,14 @@ function generateServerComponent(astPayload, options = {}) {
       // introduce text adjacency (emitChildren separates the text around an
       // empty list).
       const contentNodes = node.children.filter((child) => child.type !== 'Text' || child.value.trim() !== '');
+      // The collection is read before the loop binds the item: a nested list
+      // may reuse its row's name (`{#each item.cells as item}`), and
+      // `for (const item of item.cells)` would read the new binding in its
+      // temporal dead zone. The client reads it first too.
+      const items = `__wizzItems_${++listCounter}`;
+      builder.add(`const ${items} = ${node.collection};`);
       if (!eachHasComponents(node)) {
-        builder.add(`for (const ${node.item} of ${node.collection}) {`).indent();
+        builder.add(`for (const ${node.item} of ${items}) {`).indent();
         emitNode(builder, contentNodes[0]);
         builder.dedent().add('}');
       } else {
@@ -451,7 +455,7 @@ function generateServerComponent(astPayload, options = {}) {
         // the outer row, so it restarts for every row.
         const ordinal = `__wizzOrdinal_${++eachCounter}`;
         builder.add(`let ${ordinal} = 0;`)
-          .add(`for (const ${node.item} of ${node.collection}) {`).indent();
+          .add(`for (const ${node.item} of ${items}) {`).indent();
         const outerOrdinal = itemOrdinal;
         itemOrdinal = composeOrdinalSource(outerOrdinal, ordinal);
         emitNode(builder, contentNodes[0]);

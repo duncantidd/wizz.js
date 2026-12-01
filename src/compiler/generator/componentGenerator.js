@@ -386,11 +386,10 @@ function generateComponent(astPayload, options = {}) {
     builder.add('');
   }
 
-  // Block scope helpers (see blockScopes.js): reactive if blocks need the
-  // (including if blocks nested in each items) need the block and
-  // scope-drop helpers, and listeners owned by a branch or an each
-  // item attach through __wizzOn. Templates with neither keep byte-identical
-  // output.
+  // Block scope helpers (see blockScopes.js): reactive if blocks (including
+  // if blocks nested in each items) need the block and scope-drop helpers,
+  // and listeners owned by a branch or an each item attach through
+  // __wizzOn. Templates with neither keep byte-identical output.
   const blocks = analyzeBlocks(astPayload.template);
   if (blocks.needsIfHelpers || blocks.scopedListeners) {
     builder.add('// --- Block Helpers ---');

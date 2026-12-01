@@ -268,8 +268,10 @@
 // hydration walk's later items share one emitter (`__wizzCreateItem_<id>`
 // and `__wizzUpdateList_<id>` in both), list disposers are emitted on one
 // line, and the server separates the text runs around an `{#each}` with one
-// `<!-- -->` marker when both neighbours are text (an empty formatted list
-// used to merge them and fail hydration). The module surface is unchanged.
+// `<!-- -->` marker when text sits on both sides of one or more consecutive
+// lists (an empty formatted list used to merge them and fail hydration),
+// and reads each collection into a `__wizzItems_<n>` local before its loop
+// binds the item, so a nested list may reuse its row's item name. The module surface is unchanged.
 //
 // Bump rules: a breaking change to a contract bumps its major version and the
 // compiler's major version. Additive capabilities bump the affected minor

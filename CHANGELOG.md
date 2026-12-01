@@ -35,7 +35,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 #### Fixed
 
-- A formatted list that was empty at render time (`<ul>\n  {#each xs as x}…{/each}\n</ul>`) failed hydration and fell back to a full client render: with no rows, the whitespace on either side merged into one text node. The server now emits one `<!-- -->` marker in front of an `{#each}` whose previous and next siblings are both text. Lists without text on both sides render exactly as before.
+- A formatted list that was empty at render time (`<ul>\n  {#each xs as x}…{/each}\n</ul>`) failed hydration and fell back to a full client render: with no rows, the whitespace on either side merged into one text node. The server now emits one `<!-- -->` marker between the text runs on either side of one or more consecutive `{#each}` blocks (the text before a list stays the "previous" text for the text after it). Lists without text on both sides render exactly as before. Found in review: two consecutive empty lists between text runs still merged under the first version of this fix.
+- A nested list that reused its row's item name (`{#each rows as item}…{#each item.cells as item}`) threw `ReferenceError` in `renderComponent()`: the server emitted `for (const item of item.cells)`, which reads the new binding before it is initialized. The server now reads every collection into a `__wizzItems_<n>` local before the loop, as the client and hydration targets already did.
 
 #### Tests
 

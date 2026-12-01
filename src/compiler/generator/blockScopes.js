@@ -83,11 +83,13 @@ const isReactiveIf = (node) => node.type === 'IfBlock' && node.dependencies?.len
  *
  * Only the root element's subtree is walked, matching what create() renders.
  * @param {Object} templateAST - The analyzed template AST.
- * @returns {{ifIds: Map<Object, number>, scopedListeners: boolean, needsDrop: boolean}}
+ * @returns {{ifIds: Map<Object, number>, scopedListeners: boolean, needsIfHelpers: boolean, needsDrop: boolean}}
  *   `ifIds` numbers reactive if blocks in template order; `scopedListeners`
  *   reports an `on:` directive inside a reactive branch or an each item (it
- *   attaches through `__wizzOn`); `needsDrop` reports that the component
- *   scope needs its `__wizzDrop` array.
+ *   attaches through `__wizzOn`); `needsIfHelpers` reports a numbered block
+ *   or an if block inside an each item (both run on __wizzIfBlock); and
+ *   `needsDrop` reports that the component scope needs its `__wizzDrop`
+ *   array.
  */
 function analyzeBlocks(templateAST) {
   const ifIds = new Map();

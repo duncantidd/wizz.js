@@ -378,12 +378,25 @@ test('an each block between two text runs is separated by one marker, and only t
   assert.doesNotMatch(plain, /<!--/, 'no text neighbors, no marker');
   const { html: formatted } = await renderSource('<script>\nlet xs = [];\n</script><main><ul>\n  {#each xs as x}\n    <li>{x}</li>\n  {/each}\n</ul></main>');
   assert.match(formatted, /<ul[^>]*>\n  <!-- -->\n<\/ul>/);
+  // Any number of consecutive lists between two text runs get one marker.
+  const { html: pair } = await renderSource('<script>\nlet a = [];\nlet b = [];\n</script><main><div>\n  {#each a as x}<i>{x}</i>{/each}{#each b as y}<b>{y}</b>{/each}\n</div></main>');
+  assert.match(pair, /<div[^>]*>\n  <!-- -->\n<\/div>/);
+  // A list after an element and before text needs none.
+  const { html: afterElement } = await renderSource('<script>\nlet xs = [];\n</script><main><div><hr />{#each xs as x}<i>{x}</i>{/each}\n</div></main>');
+  assert.doesNotMatch(afterElement, /<!--/);
+});
+
+test('a nested list may reuse its row item name: the collection is read before the loop binds', async () => {
+  const { html } = await renderSource('<script>\nlet rows = [{ cells: [1, 2] }];\n</script><main>{#each rows as item}<div>{#each item.cells as item}<span>{item}</span>{/each}</div>{/each}</main>');
+  assert.equal(html.replace(/ data-wizz-id="\d+"/g, ''), '<main><div><span>1</span><span>2</span></div></main>');
+  const server = generateServerComponent(analyze('<script>\nlet rows = [];\n</script><main>{#each rows as row}<p>{row}</p>{/each}</main>'));
+  assert.match(server, /const __wizzItems_1 = rows;\n\s+for \(const row of __wizzItems_1\) \{/);
 });
 
 test('components in nested rows key their slices by composed positions', () => {
   const source = eachCounterSource('<li>{#each item.tags as tag}<Counter n={tag} />{/each}</li>');
   const server = generateServerComponent(analyze(source), { componentServerRenderable: { Counter: true } });
-  assert.match(server, /let __wizzOrdinal_2 = 0;\n\s+for \(const tag of item\.tags\) \{/);
+  assert.match(server, /const __wizzItems_2 = item\.tags;\n\s+let __wizzOrdinal_2 = 0;\n\s+for \(const tag of __wizzItems_2\) \{/);
   assert.match(server, /__wizzChildStates\["1:" \+ __wizzOrdinal_1 \+ ":" \+ __wizzOrdinal_2\]/);
 });
 
@@ -464,7 +477,7 @@ test('static and each-body tags of one import keep distinct slice keys', async (
 test('lists without components keep their exact server emission', () => {
   const moduleSource = generateServer('<script>\nlet items = [1];\n</script><main><ul>{#each items as item}<li>{item}</li>{/each}</ul></main>');
   assert.doesNotMatch(moduleSource, /__wizzOrdinal/);
-  assert.match(moduleSource, /for \(const item of items\) \{/);
+  assert.match(moduleSource, /const __wizzItems_1 = items;\n\s+for \(const item of __wizzItems_1\) \{/);
 });
 
 test('accepts event directives inside each bodies and keeps them out of the markup', async () => {
