@@ -11,6 +11,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Docs — Milestone 27 planned (production error pages, static files, a quiet console); agent milestones renumbered
+
+- `ROADMAP.md` gains a new milestone 27 with three steps:
+  - an optional `src/Error.wizz` error page, rendered with real 404 and 500 status codes by the dev server and the node adapter, and by the client router for unmatched paths and failed route loads
+  - a `public/` directory copied into `dist/` as is, for favicons and other static files
+  - `--compact` builds that omit the `[wizz]` development warnings from generated modules, so the browser console stays quiet in production
+- It came from preparing the documentation site for production. There, unknown URLs answer 200 with a bare "Not found", and the missing favicon logs a 404 on every page.
+- The agent verification loop moves from milestone 27 to 28, and the static checks for the Silent rows move from 28 to 29. Cross-references are updated. The planning entry below keeps its original numbers.
+- Planning only: no code or version changes.
+
 ### Docs — Milestones 27 and 28 planned (agent verification loop, static checks for the Silent rows)
 
 - `ROADMAP.md` gains milestone 27, which plans eleven steps:
