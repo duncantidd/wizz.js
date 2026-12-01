@@ -203,9 +203,12 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
 
     if (node.type === 'Element') {
       if (importedComponents.has(node.name)) {
-        if (!parentVarName) {
-          throw compilerDiagnostic(CODES.generator.componentOutsideElement, `Component <${node.name}> must be nested inside an element.`);
-        }
+        // A component tag at the template root (milestone 25 step 4) has no
+        // enclosing element here: its placeholder is this component's root
+        // until mount, and the child is mounted into whatever node the
+        // placeholder was attached to, in its place. The child's root then
+        // stands as this component's root.
+        const isRoot = !parentVarName;
         const propsSource = buildComponentPropsSource(node);
         const hasReactiveProps = (node.attributes || []).some((attribute) => attribute.dynamic && attribute.dependencies?.length > 0);
         // Children are slot content: this component's markup, built by a
@@ -230,12 +233,16 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
         }
         builder.add(`const ${varName} = document.createTextNode("");`);
         // The placeholder is never tracked: the mount below removes it.
-        attach(parentVarName, varName, top, false);
+        if (!isRoot) attach(parentVarName, varName, top, false);
         builder.add('__wizzChildMounts.push(() => {').indent();
+        // The root's host is only known once mountComponent has attached the
+        // placeholder; mounts run straight after that, synchronously.
+        const hostName = isRoot ? '__wizzRootHost' : parentVarName;
+        if (isRoot) builder.add(`const ${hostName} = ${varName}.parentNode;`);
         if (scope) {
           // A child mounted in a branch is owned by that branch's scope, not
           // the component-wide list, so replacing the branch destroys it.
-          builder.add(`const __wizzChild = ${node.name}(${parentVarName}, ${propsSource}, ${varName}${slotArg});`);
+          builder.add(`const __wizzChild = ${node.name}(${hostName}, ${propsSource}, ${varName}${slotArg});`);
           if (hasReactiveProps) {
             builder.add(`__wizzComponent_${node.componentId} = __wizzChild;`)
               .add(`__wizzDrop.push(() => { __wizzChild.destroy(); __wizzComponent_${node.componentId} = null; });`);
@@ -246,14 +253,14 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
           // The mounted instance is kept in a factory-scope reference so
           // update() can deliver prop changes without remounting.
           const refName = `__wizzComponent_${node.componentId}`;
-          builder.add(`${refName} = ${node.name}(${parentVarName}, ${propsSource}, ${varName}${slotArg});`);
+          builder.add(`${refName} = ${node.name}(${hostName}, ${propsSource}, ${varName}${slotArg});`);
           builder.add(`__wizzChildren.push(${refName});`);
         } else {
-          builder.add(`__wizzChildren.push(${node.name}(${parentVarName}, ${propsSource}, ${varName}${slotArg}));`);
+          builder.add(`__wizzChildren.push(${node.name}(${hostName}, ${propsSource}, ${varName}${slotArg}));`);
         }
-        builder.add(`${parentVarName}.removeChild(${varName});`)
+        builder.add(`${hostName}.removeChild(${varName});`)
           .dedent().add('});');
-        return null;
+        return isRoot ? varName : null;
       }
 
       builder.add(`const ${varName} = document.createElement(${JSON.stringify(node.name)});`);
@@ -305,7 +312,8 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
     return varName;
   }
 
-  // Components currently require one top-level element; ignore formatting text around it.
+  // Components require one top-level element, native or a component tag;
+  // formatting text around it is ignored.
   const rootNode = templateAST.children.find(node => node.type === 'Element');
   if (!rootNode) {
     throw compilerDiagnostic(CODES.generator.missingRootElement, 'Component template must contain a root element.');

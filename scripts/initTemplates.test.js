@@ -35,6 +35,8 @@ test('the sample set covers exactly the canonical starter files', () => {
     'src/pages/Home.wizz',
     'src/components/Counter.wizz',
     'src/components/Card.wizz',
+    'src/components/Layout.wizz',
+    'src/components/TodoItem.wizz',
     'src/server/api/health.js'
   ]);
 });
@@ -82,7 +84,7 @@ test('the global stylesheet carries the shared design tokens the components cons
 // The server-side gate requires imports to be vouched for; a build's
 // eligibility walk vouches the starter's own imports, so the templates are
 // vouched here the same way.
-const COMPONENT_VOUCHES = { Counter: true, Card: true };
+const COMPONENT_VOUCHES = { Counter: true, Card: true, Layout: true, TodoItem: true };
 
 for (const [setName, files] of Object.entries(TEMPLATE_SETS)) {
   for (const [templatePath, source] of Object.entries(files)) {
@@ -114,14 +116,36 @@ test('the starter App lands at / with a reactive head block and both showcase co
   assert.match(app, /<Card \/>/);
 });
 
-test('the starter Home page demonstrates the src/pages route convention', () => {
+test('the starter Home page demonstrates the src/pages route convention and composition', () => {
   const home = TEMPLATES['src/pages/Home.wizz'];
   assert.match(home, /<wizz:head>/);
-  assert.match(home, /href="\/"/);
-  // The page content is wrapped so the global landing-page rules (`main > p`
-  // pill badges, the hero grid) do not fight this page's own layout.
-  assert.match(home, /<section class="page">/);
   assert.match(home, /<wizz:style>/);
+  // Milestone 25: the page's root is the Layout component, its content is
+  // slot content, and the todos render as keyed TodoItem row components.
+  assert.match(home, /import Layout from "\.\.\/components\/Layout\.wizz";/);
+  assert.match(home, /import TodoItem from "\.\.\/components\/TodoItem\.wizz";/);
+  assert.match(home, /\n<Layout title="The Home page">\n/);
+  assert.match(home, /\{#each todos as todo \(todo\.id\)\}<TodoItem todo=\{todo\} onToggle=\{toggle\} onRemove=\{remove\} \/>\{\/each\}/);
+  assert.match(home, /<\/Layout>\n/);
+});
+
+test('the starter Layout renders page content at its slot inside the landing-safe wrapper', () => {
+  const layout = TEMPLATES['src/components/Layout.wizz'];
+  assert.match(layout, /export let title = "Untitled";/);
+  // Wrapped so the global landing-page rules (`main > p` pill badges, the
+  // hero grid) do not fight a page's own layout.
+  assert.match(layout, /<main>\n  <section class="page">/);
+  assert.match(layout, /<wizz:slot>\n\s+<p>Nothing here yet\.<\/p>\n\s+<\/wizz:slot>/);
+  assert.match(layout, /href="\/"/);
+});
+
+test('the starter TodoItem is a row component that reports through callback props', () => {
+  const item = TEMPLATES['src/components/TodoItem.wizz'];
+  assert.match(item, /export let onToggle = null;/);
+  assert.match(item, /export let onRemove = null;/);
+  assert.match(item, /on:change=\{\(\) => onToggle\(todo\.id\)\}/);
+  assert.match(item, /on:click=\{\(\) => onRemove\(todo\.id\)\}/);
+  assert.match(item, /<wizz:style>/);
 });
 
 test('the starter Counter demonstrates persistent state, props, and scoped styles', () => {

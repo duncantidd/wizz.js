@@ -1226,3 +1226,30 @@ test('a slot adopter queues its target captures for commit', () => {
   // Captures outside slot content are still immediate.
   assert.match(generateHydratable('<script>let n = 0;</script><main><p>{n}</p></main>'), /\n\s+__wizzTarget_1 = __wizzNode_\d+;/);
 });
+
+// Milestone 25 step 4: a component tag at the template root.
+test('a root component tag is adopted on the root node itself', () => {
+  const source = generateHydratable('<script>\nimport Card from "./Card.wizz";\nlet count = 0;\n</script><Card title={count}><p>{count}</p></Card>', { componentServerRenderable: { Card: true } });
+  const walk = hydrateCreateOf(source);
+  // Only presence is checked: the child verifies its own root tag.
+  assert.match(walk, /if \(!__wizzRoot\) \{\n\s+__wizzProblems\.push\('expected root <Card>, found nothing'\);\n\s+\}/);
+  assert.doesNotMatch(walk, /__wizzNodeTag\(__wizzRoot\) !== /);
+  assert.doesNotMatch(walk, /__wizzStripComments\(__wizzRoot\)/);
+  assert.doesNotMatch(walk, /__wizzRoot\.childNodes\.length/);
+  assert.match(walk, /__wizzHydrate_Card\.hydrateRoot\(__wizzRoot, \{ "title": count \}, __wizzSlice_1, __wizzHeadOwner \+ "\/1", \{ make: __wizzSlotMake_1, adopt: __wizzSlotAdopt_1 \}\);/);
+  assert.match(walk, /__wizzComponent_1 = __wizzChild_1;/);
+  // No ref is allocated for the root tag: it is __wizzRoot.
+  assert.doesNotMatch(walk.slice(0, walk.indexOf('function __wizzSlotAdopt_1')), /let __wizzNode_\d+ = null;/);
+  // A tag in its slot content still gets its own ref.
+  const nested = hydrateCreateOf(generateHydratable('<script>\nimport Card from "./Card.wizz";\nimport Badge from "./Badge.wizz";\n</script><Card><p><Badge /></p></Card>', { componentServerRenderable: { Card: true, Badge: true } }));
+  assert.match(nested, /let __wizzNode_\d+ = null;/);
+  assert.match(nested, /__wizzHydrate_Badge\.hydrateRoot\(__wizzNode_\d+, /);
+});
+
+test('a root component leaves its root to the child or the parent in destroy()', () => {
+  const source = generateHydratable('<script>\nimport Card from "./Card.wizz";\n</script><Card />', { componentServerRenderable: { Card: true } });
+  // Fresh mounts: the child's destroy removed its own root. Adopted: the
+  // child leaves it, so only a top-level adoption removes it.
+  assert.match(source, /if \(__wizzHydrating && !__wizzAdoptSelf\) __wizzHost\.removeChild\(__wizzRoot\);/);
+  assert.doesNotMatch(source, /if \(!__wizzHydrating \|\| !__wizzAdoptSelf\) __wizzHost\.removeChild\(__wizzRoot\);/);
+});

@@ -867,7 +867,15 @@ function generateComponent(astPayload, options = {}) {
     builder.add('if (__wizzOwnHead) __wizzReleaseHead(__wizzOwnHead);');
   }
   builder.add('__wizzListeners.forEach(({ node, eventName, handler }) => node.removeEventListener(eventName, handler));');
-  if (hydratable) {
+  // A component tag at the template root (milestone 25 step 4): the child's
+  // root is this component's root. A fresh mount's child removed it in its
+  // own destroy() above (create() left only a placeholder, already gone). An
+  // adopted child leaves its root in place, so a top-level adoption removes
+  // it here; a nested one leaves it to its parent, like any adopted root.
+  const rootTag = (astPayload.template.children || []).find((node) => node.type === 'Element');
+  if (rootTag && componentNames.has(rootTag.name)) {
+    if (hydratable) builder.add('if (__wizzHydrating && !__wizzAdoptSelf) __wizzHost.removeChild(__wizzRoot);');
+  } else if (hydratable) {
     // A self-adopted root (nested hydration) belongs to the parent's tree;
     // the parent's destroy removes it, so the child must leave it in place.
     // Fresh mounts and top-level adoption own their root and remove it.

@@ -255,8 +255,41 @@ const APP_WIZZ = `<script>
 </main>
 `;
 
+// The routed page demonstrates composition (milestone 25): its root is the
+// Layout component, which renders the page content at its <wizz:slot>, and
+// the content lists the todos through a keyed {#each} of TodoItem rows.
 const HOME_WIZZ = `<script>
-  let title = "The Home page";
+  import Layout from "../components/Layout.wizz";
+  import TodoItem from "../components/TodoItem.wizz";
+
+  // The page owns the list. Each todo renders through one <TodoItem> row
+  // component: keyed by id, a row keeps its instance while its todo stays
+  // in the list. Rows report clicks through the named callbacks they get.
+  let todos = [
+    { id: 1, text: "Open src/pages/Home.wizz", done: true },
+    { id: 2, text: "Restyle a row in src/components/TodoItem.wizz", done: false },
+    { id: 3, text: "Wrap another page in the Layout", done: false }
+  ];
+  let nextId = 4;
+  let draft = "";
+
+  function add() {
+    const text = draft.trim();
+    if (text === "") {
+      return;
+    }
+    todos = [...todos, { id: nextId, text: text, done: false }];
+    nextId += 1;
+    draft = "";
+  }
+
+  function toggle(id) {
+    todos = todos.map((todo) => (todo.id === id ? { ...todo, done: !todo.done } : todo));
+  }
+
+  function remove(id) {
+    todos = todos.filter((todo) => todo.id !== id);
+  }
 </script>
 
 <wizz:head>
@@ -264,29 +297,24 @@ const HOME_WIZZ = `<script>
   <meta name="description" content="A page below /, server-rendered and hydrated">
 </wizz:head>
 
-<main>
-  <section class="page">
-    <h1>{title}</h1>
-    <p>
-      Files in <code>src/pages</code> get a route from their path. This one
-      server-renders at <code>/home</code> and hydrates in the browser.
-    </p>
-    <p><a href="/">Back to the start page</a></p>
-  </section>
-</main>
+<Layout title="The Home page">
+  <p class="intro">
+    Files in <code>src/pages</code> get a route from their path. This one
+    server-renders at <code>/home</code> and hydrates in the browser. Its root
+    is the <code>Layout</code> component, which renders everything between
+    the Layout tags at its slot.
+  </p>
+  <ul class="todos">
+    {#each todos as todo (todo.id)}<TodoItem todo={todo} onToggle={toggle} onRemove={remove} />{/each}
+  </ul>
+  <div class="add">
+    <input bind:value={draft} placeholder="Something to do" aria-label="New todo" />
+    <button on:click={add}>Add</button>
+  </div>
+</Layout>
 
 <wizz:style>
-  .page {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 1.25rem;
-    max-width: 40rem;
-  }
-  h1 {
-    margin: 0;
-  }
-  p {
+  .intro {
     margin: 0;
     color: var(--wizz-muted);
     line-height: 1.6;
@@ -297,6 +325,70 @@ const HOME_WIZZ = `<script>
     font-size: 0.9em;
     color: var(--wizz-accent);
   }
+  .todos {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    width: 100%;
+  }
+  .add {
+    display: flex;
+    gap: 0.75rem;
+    width: 100%;
+  }
+  input {
+    flex: 1;
+    min-width: 0;
+    padding: 0.7rem 1rem;
+    border: 1px solid var(--wizz-border);
+    border-radius: 999px;
+    background-color: var(--wizz-surface);
+    color: inherit;
+    font: inherit;
+  }
+  input:focus-visible {
+    outline: 2px solid var(--wizz-accent);
+    outline-offset: 2px;
+  }
+</wizz:style>
+`;
+
+const LAYOUT_WIZZ = `<script>
+  // A layout component. A page passes its content between the Layout tags
+  // and it renders where this template places the slot. The content stays
+  // the page's own: it reads the page's state, runs the page's handlers,
+  // and takes the page's scoped styles.
+  export let title = "Untitled";
+</script>
+
+<main>
+  <section class="page">
+    <h1>{title}</h1>
+    <wizz:slot>
+      <p>Nothing here yet.</p>
+    </wizz:slot>
+    <nav><a href="/">Back to the start page</a></nav>
+  </section>
+</main>
+
+<wizz:style>
+  .page {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1.25rem;
+    width: min(40rem, 100%);
+  }
+  h1 {
+    margin: 0;
+  }
+  p {
+    margin: 0;
+    color: var(--wizz-muted);
+  }
   a {
     color: var(--wizz-accent);
     font-weight: 600;
@@ -306,6 +398,64 @@ const HOME_WIZZ = `<script>
   }
   a:hover {
     text-decoration-color: var(--wizz-accent);
+  }
+</wizz:style>
+`;
+
+const TODO_ITEM_WIZZ = `<script>
+  // One row of the Home page's list. The page owns the todos: a row shows
+  // one and reports clicks through the callbacks the page passed in.
+  export let todo = { id: 0, text: "Untitled", done: false };
+  export let onToggle = null;
+  export let onRemove = null;
+</script>
+
+<li class={todo.done ? "todo done" : "todo"}>
+  <input type="checkbox" checked={todo.done} on:change={() => onToggle(todo.id)} />
+  <span>{todo.text}</span>
+  <button class="remove" on:click={() => onRemove(todo.id)} aria-label={"Remove " + todo.text}>×</button>
+</li>
+
+<wizz:style>
+  .todo {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.6rem 0.9rem;
+    border: 1px solid var(--wizz-border);
+    border-radius: 10px;
+    background-color: var(--wizz-surface);
+  }
+  input {
+    width: 1.1rem;
+    height: 1.1rem;
+    margin: 0;
+    accent-color: var(--wizz-accent);
+  }
+  span {
+    flex: 1;
+    text-align: left;
+  }
+  .done span {
+    color: var(--wizz-muted);
+    text-decoration: line-through;
+  }
+  .remove,
+  .remove:hover,
+  .remove:active {
+    appearance: none;
+    border: 0;
+    padding: 0 0.25rem;
+    background-color: transparent;
+    color: var(--wizz-muted);
+    box-shadow: none;
+    transform: none;
+    font-size: 1.25rem;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .remove:hover {
+    color: var(--wizz-accent);
   }
 </wizz:style>
 `;
@@ -619,9 +769,11 @@ Writes the production build to dist/: compiled component modules, the copied run
     index.html                   Document shell
     App.css                      Global design tokens and landing-page layout
     src/App.wizz                 Landing page (served at /)
-    src/pages/Home.wizz          Routed page (served at /home)
+    src/pages/Home.wizz          Routed page (served at /home) whose root is the Layout
     src/components/Counter.wizz  Imported component with persistent state
     src/components/Card.wizz     Imported component
+    src/components/Layout.wizz   Layout component: renders a page's content at its <wizz:slot>
+    src/components/TodoItem.wizz Row component, one per todo in the Home page's keyed list
     src/server/api/health.js     Server API handler (served at /api/health)
 
 ## Server API routes
@@ -773,6 +925,8 @@ const TEMPLATE_SETS = Object.freeze(Object.assign(Object.create(null), {
     'src/pages/Home.wizz': HOME_WIZZ,
     'src/components/Counter.wizz': COUNTER_WIZZ,
     'src/components/Card.wizz': CARD_WIZZ,
+    'src/components/Layout.wizz': LAYOUT_WIZZ,
+    'src/components/TodoItem.wizz': TODO_ITEM_WIZZ,
     'src/server/api/health.js': HEALTH_JS
   }),
   bare: Object.freeze({

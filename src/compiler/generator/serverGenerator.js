@@ -182,14 +182,11 @@ function assertServerRenderable(astPayload, options = {}) {
   };
 
   // Only the first Element child renders on either target, so only its
-  // subtree is gated; root-level component tags are rejected because the
-  // browser target refuses to mount one without a parent element.
+  // subtree is gated. A component tag may be that root (milestone 25 step
+  // 4): it is gated like any other tag, slot content included.
   const rootNode = (templateAST.children || []).find(node => node.type === 'Element');
   if (!rootNode) {
     throw compilerDiagnostic(CODES.generator.missingRootElement, 'Component template must contain a root element.');
-  }
-  if (importedNames.has(rootNode.name)) {
-    throw compilerDiagnostic(CODES.generator.componentOutsideElement, `Component <${rootNode.name}> must be nested inside an element at ${where(rootNode)}.`);
   }
   walk(rootNode);
 }
@@ -665,7 +662,13 @@ function generateServerComponent(astPayload, options = {}) {
   if (hasStyleMarkup) {
     emitStyleBlock(builder, astPayload.style);
   }
-  emitElement(builder, rootNode);
+  // A component tag at the root renders the child's markup in its place:
+  // the child's root element is this component's root.
+  if (importedNames.has(rootNode.name)) {
+    emitComponentTag(builder, rootNode);
+  } else {
+    emitElement(builder, rootNode);
+  }
 
   builder.add('');
   builder.add("const __wizzHtml = __wizzParts.join('');");

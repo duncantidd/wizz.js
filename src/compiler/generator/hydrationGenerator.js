@@ -151,7 +151,14 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
   // tag inside an if-branch is visited inside that branch, where an inline
   // `let` would be out of scope by then.
   const componentRefs = new Map();
+  // A component tag at the template root (milestone 25 step 4) is adopted
+  // on the root node itself, so it needs no ref of its own.
+  const rootIsComponent = importedNames.has(rootNode.name);
   const preAllocateRefs = (node) => {
+    if (node === rootNode && rootIsComponent) {
+      (node.children || []).forEach(preAllocateRefs);
+      return;
+    }
     if (node.type === 'Element') {
       // Slot content tags (a component tag's children) are adopted by the
       // slot adopter, at this function's scope like any other tag.
@@ -311,9 +318,17 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
   builder.add('  const __wizzRoot = __wizzAdoptSelf ? __wizzHost : __wizzHost.firstElementChild;');
   builder.add('  if (!__wizzRoot) {');
   builder.add(`    __wizzProblems.push('expected root <${rootNode.name}>, found nothing');`);
-  builder.add(`  } else if (__wizzNodeTag(__wizzRoot) !== '${rootNode.name.toLowerCase()}') {`);
-  builder.add(`    __wizzProblems.push('expected root <${rootNode.name}>, found ' + __wizzDescribe(__wizzRoot));`);
-  builder.add('  }');
+  if (rootIsComponent) {
+    // The root is the child's root element, whose tag only the child knows:
+    // the child verifies it, and everything under it, in its hydrateRoot().
+    // A mismatch there remounts inside that same root, which stays this
+    // component's root too.
+    builder.add('  }');
+  } else {
+    builder.add(`  } else if (__wizzNodeTag(__wizzRoot) !== '${rootNode.name.toLowerCase()}') {`);
+    builder.add(`    __wizzProblems.push('expected root <${rootNode.name}>, found ' + __wizzDescribe(__wizzRoot));`);
+    builder.add('  }');
+  }
 
   const expectedTextLiteral = (value) => JSON.stringify(JSON.stringify(value));
 
@@ -974,10 +989,18 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
     }
     (node.children || []).forEach((child) => collectSlotted(child, insideEach || node.type === 'EachBlock'));
   })(rootNode, false);
-  emitTargetCapture('__wizzRoot', rootNode);
-  emitDataWizzIdCheck('__wizzRoot', rootNode);
-  emitListenerCollection('__wizzRoot', rootNode);
-  walkChildren(rootNode, '__wizzRoot');
+  if (rootIsComponent) {
+    if (rootNode.componentId == null) {
+      throw compilerDiagnostic(CODES.generator.missingComponentId, `Component <${rootNode.name}> is missing its componentId; run the analyzer before generation.`);
+    }
+    // Adopted like any other tag once the walk passes, on the root node.
+    componentAdoptions.push({ node: rootNode, ref: '__wizzRoot', sc: null, conditional: false });
+  } else {
+    emitTargetCapture('__wizzRoot', rootNode);
+    emitDataWizzIdCheck('__wizzRoot', rootNode);
+    emitListenerCollection('__wizzRoot', rootNode);
+    walkChildren(rootNode, '__wizzRoot');
+  }
 
   // Component adoption runs only after the whole walk passes: a mismatching
   // parent falls back to a full client render, which mounts its own children.

@@ -613,12 +613,24 @@ test('accepts component tags with children and rejects event directives', () => 
   );
 });
 
-test('rejects root-level component tags like the browser target', () => {
+test('gates a root-level component tag like any other tag (milestone 25 step 4)', () => {
+  // WIZZ-G010 is retired: a vouched root component renders.
+  assert.doesNotThrow(() => assertServerRenderable(analyze(
+    '<script>import Counter from "./Counter.wizz";</script><Counter />'
+  ), { componentServerRenderable: { Counter: true } }));
+  // An unvouched one still fails the gate, with its location.
   assert.throws(
-    () => assertServerRenderable(analyze(
-      '<script>import Counter from "./Counter.wizz";</script><Counter />'
-    ), { componentServerRenderable: { Counter: true } }),
-    /Component <Counter> must be nested inside an element at 1:55\./
+    () => assertServerRenderable(analyze('<script>import Counter from "./Counter.wizz";</script><Counter />'), {}),
+    (error) => error.code === 'WIZZ-G020' && /at 1:55\./.test(error.message)
+  );
+  // So do on: directives on it, and anything ungated in its slot content.
+  assert.throws(
+    () => assertServerRenderable(analyze('<script>import Counter from "./Counter.wizz";</script><Counter on:click={go} />'), { componentServerRenderable: { Counter: true } }),
+    (error) => error.code === 'WIZZ-G011'
+  );
+  assert.throws(
+    () => assertServerRenderable(analyze('<script>import Counter from "./Counter.wizz";\nimport Other from "./Other.wizz";</script><Counter><p><Other /></p></Counter>'), { componentServerRenderable: { Counter: true } }),
+    (error) => error.code === 'WIZZ-G020' && /<Other>/.test(error.message)
   );
 });
 
@@ -1052,4 +1064,35 @@ test('the server renders a page through a slotted child end to end', async () =>
   const card = '<section><h2>t</h2><wizz:slot>none</wizz:slot></section>';
   const { html } = await renderSource(page, {}, { 'Card.wizz': card }, { componentServerRenderable: { Card: true } });
   assert.equal(html.replace(/ data-wizz-id="\d+"/g, ''), '<main><section><h2>t</h2><!-- --><b>2<!-- --> items</b> <!-- -->2<!-- --></section></main>');
+});
+
+// Milestone 25 step 4: a component tag at the template root.
+test('a root component tag renders the child in its place, with slot content and state', async () => {
+  const card = '<script>\nexport let title = "";\nlet opened = 1;\n</script><section><h2>{title}</h2><wizz:slot><i>none</i></wizz:slot></section>';
+  const page = '<script>\nimport Card from "./Card.wizz";\nlet count = 2;\n</script>\n<Card title={"n" + count}><p>{count}</p></Card>\n';
+  const { html, state, moduleSource } = await renderSource(page, {}, { 'Card.wizz': card }, { componentServerRenderable: { Card: true } });
+  assert.equal(html, '<section><h2 data-wizz-id="1">n2</h2><!-- --><p data-wizz-id="1">2</p><!-- --></section>');
+  assert.deepEqual(state, { count: 2, __wizz: { components: { '1': { opened: 1 } } } });
+  assert.match(moduleSource, /__wizzServer_Card\.renderComponent\(\{ "title": "n" \+ count \}, \{ headOwner: __wizzHeadOwner \+ "\/1", styleScopes: __wizzStyleScopes, slot: __wizzSlotRender_1 \}\);/);
+  // Without content, the child's fallback renders.
+  const bare = await renderSource('<script>\nimport Card from "./Card.wizz";\n</script><Card title="t" />', {}, { 'Card.wizz': card }, { componentServerRenderable: { Card: true } });
+  assert.equal(bare.html, '<section><h2 data-wizz-id="1">t</h2><!-- --><i>none</i><!-- --></section>');
+});
+
+test('a root component scopes only the content it passes, never the child root', async () => {
+  const card = '<section><wizz:slot /></section>';
+  const page = '<script>\nimport Card from "./Card.wizz";\n</script><Card><p class="x">hi</p></Card><wizz:style>p { color: red; }</wizz:style>';
+  const { html, head } = await renderSource(page, {}, { 'Card.wizz': card }, { componentServerRenderable: { Card: true } });
+  const scope = /data-wizz-s="([^"]+)"/.exec(html)[1];
+  assert.equal(html, '<section><!-- --><p class="x" data-wizz-s="' + scope + '">hi</p><!-- --></section>');
+  assert.match(head, new RegExp('<style data-wizz-style="' + scope + '"'));
+});
+
+test('a root component keeps the page head first and the child head under its owner path', async () => {
+  const card = '<wizz:head><title>Card</title></wizz:head><section><p>c</p></section>';
+  const page = '<script>\nimport Card from "./Card.wizz";\n</script><wizz:head><meta name="page" content="p"></wizz:head><Card />';
+  const { html, head } = await renderSource(page, {}, { 'Card.wizz': card }, { componentServerRenderable: { Card: true } });
+  assert.equal(html, '<section><p>c</p></section>');
+  assert.ok(head.indexOf('data-wizz-head-id="r"') < head.indexOf('data-wizz-head-id="r/1"'), 'page head, then the root child head');
+  assert.match(head, /<title data-wizz-head-id="r\/1"[^>]*>Card<\/title>/);
 });
