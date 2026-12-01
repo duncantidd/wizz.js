@@ -11,6 +11,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Docs — Milestones 27 and 28 planned (agent verification loop, static checks for the Silent rows)
+
+- `ROADMAP.md` gains milestone 27, which plans eleven steps:
+  - a shared minimal DOM with a selector matcher
+  - the MCP tools `read_project_file` (always refuses `.env*`), `patch_component` (exact-match edits or diagnostic fixes, compile-gated), `render_component`, `simulate_component`, and `dev_status`
+  - component signatures in `project_overview`
+  - diagnostic `hint`/`fix` fields
+  - `explain_diagnostic` and `wizz explain`
+  - `wizz check [--strict]` as a no-emit full build
+  - agent entry points for app authors (`AGENTS.md` split by audience and scaffolded by `wizz init`, plus `llms.txt`)
+- Render and simulate build the import closure into a temp directory, because a bare `compileServer()` rejects child tags with WIZZ-G020 and returns no warnings. They run behind a new `--allow-exec` opt-in, in a child process that may read only that temp build and the Wizz runtime. The opt-in fails closed when the running Node has no permission model.
+- Milestone 28 plans the first `WIZZ-A###` cross-component warnings (undeclared props, content passed to a slot-less child, and unresolved imports) plus WIZZ-G028 for `{#if}`/`{#each}` expressions that read only `const` values.
+- Framework Feedback entry 5 records outer state read inside `{#each}` rows, with re-rendering rows on outer-state change as the candidate fix.
+- Planning only: no code or version changes. Revised after an external review of the first draft.
+
 ### Added — Component Tags at the Template Root (milestone 25, step 4; compiler 1.29.1 → 1.30.0, syntax 1.9.0 → 1.10.0, output 1.16.0 → 1.17.0)
 
 #### Versions

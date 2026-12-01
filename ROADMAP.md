@@ -431,6 +431,155 @@ Version impact: compiler minor (new analyzer warning). Syntax and output are unc
 
 Implementation notes: the detection lives in `assignmentInterceptor.js` beside the WIZZ-G026 analysis, sharing its tokenizer, statement-start tracking, and shadowing; `findUnscheduledChanges()` returns both findings from one scan and `untrackedWarnings.js` turns them into records. Member assignment was confirmed to schedule an update (the rewriter instruments `user.name = x` with the root name), and that is now pinned and documented. Conservative assumptions, documented in code and README: "the same function body" is read as the outermost function enclosing the call, so a later assignment in a nested callback (`setTimeout(() => { items = items; })`) or after a synchronous callback that made the call silences the warning; any later mutation of the name counts, including an untracked one that WIZZ-G026 already reports; calls at the script's top level are never reported because they run before the first render; props are excluded because they are read-only and reassignment is not their fix. Done-when status: the README teaches both idioms in the `{#each}` row and a new "Arrays and objects" subsection, mounted tests pin the keyed, keyless, `length`, and member-write semantics, and `items.push(x)` with no following assignment produces a located WIZZ-G027 warning in build output, `compile().warnings`, and MCP diagnostics. Shipped as compiler 1.26.0 (syntax 1.6.0, output 1.13.1: the review of this milestone unified the rewriter's parameter detection with the new function-scope rule, which removed spurious update calls for parameters of generators, computed and reserved-word methods, and contextually-named functions).
 
+## 27. Close the Agent Verification Loop
+
+**Goal:** Milestones 19 and 22 made Wizz legible to AI agents. Diagnostics carry stable codes, the build has a JSON envelope, and `wizz mcp` serves the language contract and a compile-gated write. An agent can now find out whether a component *compiles*. It still cannot find out whether the component *does the right thing*, and it cannot see the code it edits. The language's main trap is code that compiles but never updates the DOM (the README's **Silent** rows, WIZZ-G026/G027), and that trap sits exactly in this gap. Close the loop so an agent can **read** a component, **render** it, **interact** with it, see the DOM change, and **apply** a fix the compiler proposes, without a browser. Also cut the context an agent needs before it starts. This milestone is tooling only and changes no compiler semantics. Static checks for the Silent rows are milestone 28. The dependency stays one-directional: tooling → compiler. The compiler gains data fields, never an AI runtime.
+
+Suggested order (each step ships on its own):
+
+1. **A shared minimal DOM.** The minimal DOM that the mounted tests run against is copied across several test files today (`test/endToEnd.test.js`, `test/runtime.test.js`, `test/componentImports.test.js`, and generator tests). Extract one zero-dependency implementation into a shipped tooling module, for example `scripts/minimalDom.js`, and point the existing tests at it so the tests and the tools exercise the same DOM.
+   - **Selectors.** Today's shims match only `[data-wizz-id="…"]`, a number an agent cannot know. Add a small selector matcher for type, `#id`, `.class`, `[attr]`, `[attr="v"]`, `:nth-child(n)`, and the descendant and child combinators. Anything outside that subset is an error that names the supported forms, never a silent non-match.
+   - **Serialization.** Add a serializer that escapes the same way as server output.
+2. **`read_project_file`, a read-only MCP tool.** It returns the text of a project file, so an agent with only MCP access is no longer editing blind.
+   - **Guards.** Use the existing path guards: lexical and realpath containment, and refusal of managed trees. Apply an extension allowlist (`.wizz`, `.js`, `.mjs`, `.css`, `.html`, `.json`) and the 256 KiB cap.
+   - **Secrets.** **Always refuse `.env*` files, `.env.server` above all, whatever the flags.** The secrets rule from milestone 21 must not be breakable over the wire.
+   - **No opt-in.** No `--allow-write` is needed.
+3. **Component signatures in `project_overview`.** Each component entry gains `props: [{ name, hasDefault }]`, `hasSlot`, and `imports`, taken from the existing `propExtractor` and `componentImportExtractor`. An agent learns a child's interface without reading the file. A component that fails to parse reports `null` for these fields and gives the reason.
+4. **Fix data in diagnostic records.**
+   - **New fields.** Records gain two optional fields: `hint` (one sentence naming the working pattern) and `fix` (`{ line, column, endLine, endColumn, replacement }` edits in source coordinates).
+   - **Where `fix` appears.** Emit `fix` only where the correction is mechanical and cannot change meaning. Start with WIZZ-G027 (insert `name = name;` after the mutating call) and WIZZ-P021 (remove the void element's closing tag). Codes whose fix needs judgment, such as WIZZ-G026, get a `hint` and no `fix`.
+   - **Compatibility.** The fields are additive, so the envelope stays `wizz-build-diagnostics@1`. Document that consumers must ignore unknown fields.
+   - **Editor.** The VS Code extension offers `fix` as a quick-fix.
+5. **`patch_component`, an MCP tool.** It makes step 4's `fix` data usable over the wire. Agents otherwise resend whole files and misplace line/column slices. The tool takes exactly one of two inputs:
+   - **Text edits.** An ordered list of exact `oldText → newText` edits. Each `oldText` must match exactly once in the current file, or the call is refused and names the edit.
+   - **Diagnostic fixes.** `applyFixes: [code…]`. The tool recompiles the current file and applies those codes' `fix` edits.
+
+   The patched result goes through the same gate as `create_or_update_component`: `--allow-write`, the compile gate, and the race-hardened `O_NOFOLLOW` write. A refused patch leaves the file byte-identical.
+6. **`render_component`, an MCP tool.** It returns the server HTML for a component and props given as JSON. A bare `compileServer()` call cannot do this. It rejects every child component tag with WIZZ-G020 unless `componentServerRenderable` was filled by the bottom-up import walk (`computeServerEligibility` in `build.js`). It also returns no `warnings`, because only `compile()` collects them. And the generated modules use real relative `import`s that `new Function` cannot load. So the tool works like this:
+   - **Build.** Build the target's reachable import closure into a fresh temp directory with the real build pipeline (eligibility walk included), then load the output there by `import()` in the exec child. This is the pattern `test/componentImports.test.js` already uses.
+   - **Inline source.** It is built as a virtual file at a caller-named path, so its relative imports resolve against the project.
+   - **Response.** It returns the HTML, the eligibility verdict with its reason, and the client compile's warnings.
+7. **`simulate_component`, an MCP tool.** It uses the same temp-build loading as step 6. It mounts the component against the step 1 DOM and applies an ordered list of actions:
+   - **Actions.** `{ "event": "click", "target": "<selector>" }`, `{ "input": "<selector>", "value": "…" }`, and `{ "setProps": {…} }`.
+   - **Targets.** A target that matches no node, or more than one, refuses that action and names the count. It never guesses.
+   - **Microtasks.** After each action the child drains the microtask queue, bounded so that a runaway reschedule loop is an error and not a hang. Updates are batched, so without this every simulation would look like a Silent non-update.
+   - **Response.** The serialized DOM after mount and after each action, uncaught errors, and whether `destroy()` left listeners attached.
+
+   This is the tool that catches **Silent** non-updates: an agent clicks the button and sees that nothing changed.
+8. **`explain_diagnostic` and `wizz explain <code>`.** Given a code, these return what the condition means, a minimal wrong example, a minimal right example, and whether the code is retired. They let an agent fetch one entry instead of the whole `language_contract`. The explanations live tooling-side, for example in `scripts/diagnosticExplanations.js`, so the compiler stays small. A drift test fails when any catalog code, retired codes included, has no entry, or when an example's compile result does not match: the wrong example must raise that code, and the right example must compile clean.
+9. **`wizz check [--json] [--strict]`.** This is a full project build that writes nothing. It is not `component_diagnostics` with `all`, which compiles each file alone on the client target and so misses everything `build.js` validates across the project: page and API route collisions, the `/api` reservation, server eligibility, and stylesheet extraction.
+   - **Exit status.** It exits non-zero on any error-severity record.
+   - **`--strict`.** With this flag, warning-severity records also fail the check, so CI can refuse WIZZ-G026/G027.
+   - **Parsing.** It follows the established parse discipline: an optional input directory and nothing else positional, with unknown flags rejected.
+   - **Implementation.** Add a no-emit mode to `buildProject` rather than a second validation path, so the two cannot drift.
+10. **`dev_status`, an MCP tool.** After each rebuild, `wizz dev` writes `dist/.wizz/dev-status.json` with `{ pid, startedAt, updatedAt, host, port, envelope }`. *(Conservative assumption: a status file under the already-managed `dist/` tree. That avoids a second channel on the dev server's stdout and adds no new writable location.)*
+    - **Liveness.** The tool reports the server alive only when `process.kill(pid, 0)` succeeds **and** the recorded port accepts a connection. A PID alone is not enough, because the OS can reuse it after `SIGKILL`.
+    - **Dead servers.** A file whose server is gone is reported as `stale` with its last envelope, never as healthy.
+    - **Shutdown.** `wizz dev` removes the file when it shuts down cleanly.
+11. **Agent entry points for app authors.**
+    - **Repository `AGENTS.md`.** Split it by audience. Framework contributors are sent to `CLAUDE.md`. Agents building apps *with* Wizz are told to run `wizz mcp`, read `language_contract` first, and check the Silent rows.
+    - **`AGENTS.md` in new projects.** `wizz init` writes the app-author version into both the sample and bare templates, keeping init's never-overwrite and all-or-nothing refusals.
+    - **`llms.txt`.** Ship one at the repository root that points to a condensed language card. Generate the card from the same source as `language_contract` and `TEMPLATE_LIMITS`, so a test can pin them against each other.
+
+**Security review:** steps 6 and 7 run author script. Rendering a component runs its `<script>`, which `build_project` and `component_diagnostics` never do. Treat that as code execution, not as analysis. Inline source makes it arbitrary code: a script can `import fs from 'node:fs'` and render `.env.server` straight into the returned HTML. Step 2's `.env*` refusal does not protect against that.
+- **Opt-in.** Gate both tools behind a new explicit startup opt-in, `--allow-exec`, with the same discipline as `--allow-write`. Without it, they refuse with guidance.
+- **Child process.** Run each render or simulation in a child Node process, never in the MCP server process. Do not use `vm` as a boundary.
+- **Reads confined to the temp build.** The child gets `--allow-fs-read` for exactly two places: its temp build directory and the installed Wizz runtime directory. **Never the project root, and never `src/`**, because API route code may hold secrets. The child also gets no `--allow-fs-write`, no `--allow-child-process`, no `--allow-worker`, and no `--allow-addons`. The parent does all the reading and building, and the child only loads the result.
+- **Fail closed.** At startup, feature-detect the permission flag spelling across the supported Node versions (`--permission`, or `--experimental-permission` on releases that predate it). If the running Node has no usable permission model, `--allow-exec` refuses to start and explains why. It never runs unconfined.
+- **Limits.** Apply a wall-clock timeout, a heap cap (`--max-old-space-size`), and an environment stripped to nothing beyond `PATH`. Set the child's cwd to its temp build directory, not the project root.
+- **Output.** Keep the child's stdout off the protocol stream. Cap the serialized DOM at a fixed size and truncate it with a marker.
+- **Input.** Strip `__proto__` keys from props JSON and action lists. Build no objects keyed by author-controlled names.
+- **Cleanup.** Remove the temp directory after every call, including on timeout.
+- **Documented limit.** Not every supported Node version's permission model restricts network access. Where the running Node offers a network permission, the child is not granted it. Where it does not, with reads confined to the temp build and the environment stripped, the child holds no project secret to send, but the README must say plainly that `--allow-exec` permits outbound network from component code. A child process with permission flags is a containment measure, not a sandbox.
+
+`read_project_file` must pass the full symlink-escape test table from milestone 22. `patch_component` must pass the write-race tests from milestone 22.
+
+**Test adjacent to the code:**
+- `scripts/mcpTools.test.js`:
+  - every new tool's happy and refusal paths
+  - the `.env*` refusal under every spelling and through symlinks
+  - the `--allow-exec` gate
+  - `patch_component` refusals (zero or multiple matches, a patch that breaks the compile) leaving the file byte-identical
+  - `project_overview` signatures, including an unparseable component
+- A spawned test of the exec child:
+  - an inline script that tries to read `.env.server`, the project root, and `src/` is denied in each case
+  - an infinite loop is killed at the timeout
+  - a memory bomb is capped
+  - a runaway microtask loop is reported as an error
+  - stdout purity holds throughout
+- `render_component`: a page that imports `<Layout>` and `<TodoItem>` renders, and is not falsely reported ineligible.
+- `simulate_component`:
+  - a G027-shaped component shows no DOM change after the click, and its fixed form shows the change
+  - selectors that match zero or several nodes are refused
+  - leak reporting is checked after `destroy()`
+- Minimal DOM selector tests for every supported form and the unsupported-form error.
+- `scripts/cli.test.js`: `check`, `check --strict`, and `explain` parsing and exit codes. `check` fails on a route collision that `component_diagnostics` with `all` passes.
+- `dev_status`: a live server, a cleanly stopped server, and a killed server whose file was left behind.
+- Fix tests that apply each emitted `fix` and recompile clean.
+- Init tests for `AGENTS.md` in both templates.
+- `packaging.test.js` allowlist updates for every new shipped file.
+
+**Docs:**
+- README: the MCP tool table and security posture (including `--allow-exec`, its fail-closed rule, and the network limit), the CLI enumeration and CLI Stability list, and the diagnostics section (`hint`/`fix`).
+- `STRUCTURE.md`, the dev server notes, and the `language_contract` text.
+- `CHANGELOG.md`.
+
+**Done when:** a fresh agent session, given only `wizz mcp --root <project> --allow-write --allow-exec`, can complete this loop:
+1. Learn `TodoItem`'s props from `project_overview`.
+2. Read an existing component.
+3. Introduce a `items.push(x)` handler.
+4. Receive WIZZ-G027 with a `fix`.
+5. Run `simulate_component` and see that the click changed nothing.
+6. Apply the fix with `patch_component`.
+7. Re-simulate and see the new row.
+8. Render the page, including its imported components, server-side.
+
+All of this happens without a browser, without any `.env*` content reaching the agent by either tool path, and with every byte of stdout a JSON-RPC message. Separately:
+- `wizz check --strict --json` fails a project with a route collision or a G027 warning in CI.
+- A project made by `wizz init` contains an `AGENTS.md` that points agents at the MCP server.
+
+**Version impact:**
+- **Compiler minor.** Diagnostic records gain `hint`/`fix`. The tooling surface grows with new MCP tools, `--allow-exec`, `wizz check`, and `wizz explain`. The package moves in lockstep.
+- **Syntax and output unchanged.** No grammar or generated-module change.
+- The `language_contract` drift guard needs review for the new text.
+
+**Out of scope, deliberately:**
+- **A `run_tests` tool.** Wizz has no testing contract for *applications*, so a tool would have nothing stable to run. Defining that contract is its own milestone, and step 1's shipped DOM is its natural base.
+- **Writes to anything but `.wizz`.** API routes are code the dev server runs, and stylesheets and the shell are outside the compile gate. MCP writes stay `.wizz`-only, so `read_project_file` can read more than the write tools can write. That asymmetry is intentional. Widening writes needs its own security review.
+- **More `simulate_component` modes.** A hydration mode (server render → `hydrateComponent` → actions, with mismatch warnings), `<wizz:head>` capture, and `persist()` storage state are useful follow-ups once the core loop has shipped.
+- **MCP resources and prompts.** These remain out, as in milestone 22.
+- **Browser-backed rendering.** It would need a dependency or a browser install.
+
+## 28. Static Checks for the Silent Rows
+
+**Goal:** Milestone 27 lets an agent *observe* a Silent failure, but only on the branch it thinks to simulate. Some Silent rows in the README's "Template Language at a Glance" table can be detected at compile time on every branch, and some of those only across the import graph. Today `wizz build` passes them without a word. Report them as located warnings through the existing channels: build output, `--json`, `compile().warnings` where single-file, MCP diagnostics, and `wizz check --strict`. These checks help human authors as much as agents. They are kept apart from milestone 27 because they are compiler work, not tooling.
+
+- **Cross-component checks in the analyzer namespace.** These are the first `WIZZ-A###` codes, a namespace that `diagnostics.js` reserves and nothing uses yet. They need every component's props, slot, and imports at once, so they run in the project build graph beside `computeServerEligibility`, not inside single-file `compile()`. They reach `wizz build`, `wizz check`, `build_project`, and `component_diagnostics` with `all`. Single-file paths cannot see across the import edge and say so in their docs.
+  - **WIZZ-A001 (warning):** an attribute on a component tag that the child does not declare as a prop. `setProps` ignores undeclared keys and nothing falls through to the DOM, so `<TodoItem item={t} />` against `export let todo;` silently passes nothing. The hint names the child's declared props.
+  - **WIZZ-A002 (warning):** content passed to a child that has no `<wizz:slot>`. That content is never rendered.
+  - **WIZZ-A003:** a default `.wizz` import that does not resolve to a file in the project. First confirm what the build does today. From reading `computeServerEligibility`, a missing import seems to make the page ineligible for server rendering rather than failing the build. If that holds, this is an **error**, because the module cannot load in the browser either. Record the finding in this milestone's implementation notes.
+  - **Severity.** A001 and A002 start as warnings because existing projects compile today and must keep compiling. Promoting them is a separate, later decision.
+- **WIZZ-G028 (warning): a test or collection that reads only `const` values.** This covers an `{#if}` test, or an `{#each}` collection, whose free names all resolve to top-level `const` declarations or literals. It is evaluated once at mount and never updates. The check is syntactic and precise. Some uses are intentional, such as a `const` feature flag, so the hint says how to make the intent explicit and the README documents it. *(Conservative assumption: a warning, not an info level, because the diagnostics surface has only `error` and `warning` today.)*
+- **Not in this milestone:** state read inside `{#each}` rows freezing until the collection is reassigned (`{#if editing === item.id}` in a row). Detecting it needs flow analysis across handlers and would warn on correct code, so it is recorded as Framework Feedback entry 5, where the candidate fix removes the trap instead of warning about it.
+- **Security review:** the graph walk reads only files the build already reads, builds no objects keyed by author-controlled names (prop and tag names go into `Map`s), and adds no generated code.
+- **Test adjacent to the code:**
+  - Each code fires at the right location.
+  - It does not fire for a declared prop, a prop with a default, a child with a slot, a `let`-backed test, or a test mixing `const` and `let`.
+  - Cycles and failed child compiles in the graph produce no spurious records.
+  - Each code is visible through all four channels.
+  - `wizz check --strict` fails on each code.
+- **Docs:**
+  - the README limits table rows for component tags, slots, `{#if}`, and `{#each}` (from Silent to the new codes)
+  - the `TEMPLATE_LIMITS` table and `language_contract`
+  - the diagnostics registry and milestone 27's `explain` entries
+  - the analyzer README, which loses its "emits no author-facing diagnostics" note
+
+**Done when:** a project where a parent passes `item=` to a child that declares `todo`, passes children to a slot-less child, and gates a block on a `const` builds with three located warnings. `wizz check --strict` fails it. Fixing the three makes it clean.
+
+**Version impact:**
+- **Compiler minor.** New warnings, plus A003 as a new error if the investigation confirms it.
+- **Syntax and output unchanged.** No new accepted forms, and generated code does not change.
+
 ## Later Ecosystem Work
 
 Milestones 17, 18, and 19 were the runway for this work: milestone 17 gave component state a persistent, cross-tab surface, milestone 18 made the framework a downloadable, CI-gated artifact, and milestone 19 defined the canonical project shape and a machine-readable diagnostics surface, so tooling builds on documented contracts instead of repository internals. Milestone 22 completed the MCP item this section carried.
@@ -448,6 +597,8 @@ Findings from actually building things with wizz — primarily the documentation
 3. **Two-way input binding and silent non-updates (found building the CalorieCraft landing page with Wizz 1.17.0 in the same benchmark; issue #73).** Every input needed `value={x}` plus a named `on:input` handler, and the obvious shorthand `on:input={(e) => (foodName = e.target.value)}` compiled but changed state without updating the DOM, because the parentheses put the assignment where the script rewriter deliberately does not reach, and nothing reported it. *(Landed 2026-11-20, compiler 1.23.0 / syntax 1.6.0 / output 1.13.0: `bind:value` and `bind:checked` desugar into the hand-written pair, parenthesized assignment bodies are instrumented, and every assignment the rewriter leaves untracked is reported as warning WIZZ-G026 in build output, `compile().warnings`, and MCP diagnostics. `bind:group`, bindings inside `{#each}` bodies, and member targets remain candidates.)*
 
 4. **Component composition and array reactivity (external feedback, received 2026-11-24).** Two requests. First, lift the "no children / no components in each / no root components" rule (WIZZ-G008, WIZZ-G004, WIZZ-G010), called the single biggest blocker to real adoption. Second, add Svelte 4-style array reactivity or document `arr = arr` as the re-trigger idiom. The first is valid as stated. Wizz can't express a list of row components or a layout wrapper, and the composition restrictions are what most often push authors back to manual DOM patterns. Graduated to milestone 25, which also lifts the closely related nested-block restriction in each bodies (WIZZ-G005). The second is a documentation and diagnostics gap rather than missing semantics. Every statement-level assignment already schedules an update with no identity check, so `items.push(x); items = items;` works today, but it is undocumented and a bare `items.push(x)` fails silently. An identity check would break that idiom. Graduated to milestone 26.
+
+5. **Rows that read outer state freeze (external agent review, received 2026-12-01, while planning milestones 27 and 28).** An `{#each}` row re-renders only when its collection is assigned. A row text, prop, or nested `{#if}` test that reads other state keeps its old value until then. For example, `{#if editing === item.id}` in a row stays frozen when a handler assigns `editing` alone. The README limits table lists this as Silent, and the working pattern is to reassign the collection in the same handler. The review proposed a compiler warning (provisionally WIZZ-G028) for any row that reads an outer reactive `let` which some handler changes without reassigning the collection. That rule needs flow analysis across handlers, and it would warn on correct code where the two assignments sit in different functions, so it was not scheduled, and milestone 28 gives G028 to the `const`-test check instead. The candidate fix removes the trap rather than warning about it: rows track the outer reactive names their expressions read, and the list's update re-runs `record.update(item)` when one of those names changes, as it does today when the collection is assigned. That would be an output minor, so it needs a benchmark showing that one outer-state change on a 1,000-row list costs one pass over the rows and nothing when no row reads the changed name. It would also need tests that keyed identity and the `Object.is` prop short-circuit still hold.
 
 ## Development Server Decision
 
