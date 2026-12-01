@@ -654,8 +654,8 @@ const TEMPLATE_LIMITS = Object.freeze([
   },
   {
     area: 'Component tags',
-    supported: 'Default `.wizz` imports rendered inside a native element or as an `{#each}` item (`<Card title={t} />`); attributes, including functions, pass as props. Content between `<Card>` and `</Card>` renders where the child places `<wizz:slot />`, in the parent\'s scope: it reads the parent\'s state, runs the parent\'s handlers, and updates with the parent. `<wizz:slot>fallback</wizz:slot>` renders when the parent passes nothing (whitespace counts as nothing).',
-    limit: 'One default slot per component: no named slots and no slot props (a second `<wizz:slot>` is WIZZ-P065, attributes on it WIZZ-P066), and no `<wizz:slot>` at the template root or inside an `{#each}` body (WIZZ-P067). Content passed to a child without a `<wizz:slot>` is not rendered. No `on:` directives on component tags (WIZZ-G011), and a component tag is not the template root (WIZZ-G010).',
+    supported: 'Default `.wizz` imports rendered inside a native element, as an `{#each}` item, or as the template root (`<Card title={t} />`; a page whose root is `<Layout title="Home">…</Layout>`); attributes, including functions, pass as props. Content between `<Card>` and `</Card>` renders where the child places `<wizz:slot />`, in the parent\'s scope: it reads the parent\'s state, runs the parent\'s handlers, and updates with the parent. `<wizz:slot>fallback</wizz:slot>` renders when the parent passes nothing (whitespace counts as nothing).',
+    limit: 'One default slot per component: no named slots and no slot props (a second `<wizz:slot>` is WIZZ-P065, attributes on it WIZZ-P066), and no `<wizz:slot>` at the template root or inside an `{#each}` body (WIZZ-P067). Content passed to a child without a `<wizz:slot>` is not rendered. No `on:` directives on component tags (WIZZ-G011). A component whose root is a component tag owns no element of its own: its `<wizz:style>` reaches only the content it passes, never the child\'s root.',
     failure: 'Compile error; content passed to a slot-less child: silent',
     workaround: 'Pass callbacks as props (`onSelect={select}`) instead of `on:`. To hand the child more than one region, pass the extra pieces as props (strings or values), or split the child into components the parent composes.'
   }
@@ -699,7 +699,7 @@ function languageContractHandler() {
     text: `Wizz component language contract (compiler ${VERSIONS.compiler}, syntax ${VERSIONS.syntax}, output ${VERSIONS.output})
 
 A .wizz component has a template and an optional <script> block. The template
-must contain exactly one root element. Top-level optional blocks: <wizz:style>
+must contain exactly one root: a native element or a component tag. Top-level optional blocks: <wizz:style>
 (one, raw CSS, scoped per component) and <wizz:head> (one; only <title>,
 <meta>, and <link> children).
 
@@ -763,8 +763,10 @@ Directives:
 
 Components:
 - Import a component with a default import from a .wizz path and render it
-  inside a native element (<Counter />) or as an {#each} item
-  (<TodoItem todo={todo} onRemove={remove} />). Each row owns its own
+  inside a native element (<Counter />), as an {#each} item
+  (<TodoItem todo={todo} onRemove={remove} />), or as the template root
+  (<Layout title="Home">...</Layout>), where the child's root element is
+  this component's root. Each row owns its own
   instance: destroyed with its item, kept (with its state) when a keyed item
   moves. Attributes pass as props; event directives are not allowed on
   component tags.

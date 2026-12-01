@@ -111,6 +111,8 @@ const CODES = Object.freeze({
     // never reused or thrown.
     componentChildrenUnsupported: 'WIZZ-G008',
     missingComponentId: 'WIZZ-G009',
+    // Retired in syntax 1.10.0: a component tag may be the template root
+    // (milestone 25). The code stays reserved and is never reused or thrown.
     componentOutsideElement: 'WIZZ-G010',
     eventOnComponent: 'WIZZ-G011',
     eventMissingHandler: 'WIZZ-G012',

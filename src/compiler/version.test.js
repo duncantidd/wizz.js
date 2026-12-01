@@ -140,10 +140,13 @@ test('pins the current contract versions so bumps are deliberate', () => {
   // optional trailing slot argument on mountComponent and hydrateRoot.
   // compiler 1.29.1: a CLI patch release (.xml static files served as
   // application/xml); syntax and output unchanged.
+  // compiler 1.30.0 / syntax 1.10.0 / output 1.17.0: milestone 25 step 4,
+  // component tags at the template root (WIZZ-G010 retired), with the root
+  // placeholder in create() and root ownership defined for destroy().
   assert.deepEqual({ ...VERSIONS }, {
-    compiler: '1.29.1',
-    syntax: '1.9.0',
-    output: '1.16.0'
+    compiler: '1.30.0',
+    syntax: '1.10.0',
+    output: '1.17.0'
   });
 });
 
@@ -160,7 +163,7 @@ test('the version table is frozen so callers cannot mutate the contract', () => 
     'use strict';
     VERSIONS.syntax = '9.9.9';
   }, TypeError);
-  assert.equal(VERSIONS.syntax, '1.9.0');
+  assert.equal(VERSIONS.syntax, '1.10.0');
 });
 
 test('the compiler major version leads or matches every contract major version', () => {

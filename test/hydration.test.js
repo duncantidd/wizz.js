@@ -2839,3 +2839,170 @@ test('a discarded slot adoption leaves no parent target bound to the discarded n
   component.destroy();
   assert.equal(liveListeners(modules.document), 0);
 });
+
+// Milestone 25 step 4: a component tag at the template root. The child's
+// root element is the page's root: create() mounts the child in the
+// placeholder's place, the hydration walk hands the adopted root to the
+// child, and destroy() leaves the child (or the parent) to remove it.
+const rootPageSource = '<script>\nimport Counter from "./Counter.wizz";\nlet count = 0;\nfunction bump() { count += 1; }\n</script>\n'
+  + '<Counter title={"n" + count}><b on:click={bump}>{count}</b></Counter>\n';
+
+for (const [mode, mount] of Object.entries(mountBothWays)) {
+  test(mode + ': a root component renders the child as the root, with the parent\'s slot content', async (t) => {
+    countRowDestroys(t);
+    const { target, component, document } = await mount(t, rootPageSource, slotChildSource);
+    assert.equal(target.childNodes.length, 1, 'the child root is the only node: no placeholder is left');
+    assert.equal(outline(target.childNodes[0]), 'section[h2["n0"] div[b["0"] ""] ""]');
+    // One parent change writes the slot text and the child's prop, nothing else.
+    const writesBefore = document.metrics.textWrites;
+    await fireEvent(elementsNamed(target, 'b')[0]);
+    assert.equal(outline(target.childNodes[0]), 'section[h2["n1"] div[b["1"] ""] ""]');
+    assert.equal(document.metrics.textWrites - writesBefore, 2);
+    // The child drops and rebuilds the parent's content; it stays live.
+    await fireEvent(elementsNamed(target, 'h2')[0]);
+    assert.equal(outline(target.childNodes[0]), 'section[h2["n1"] ""]');
+    await fireEvent(elementsNamed(target, 'h2')[0]);
+    await fireEvent(elementsNamed(target, 'b')[0]);
+    assert.equal(outline(target.childNodes[0]), 'section[h2["n2"] div[b["2"] ""] ""]');
+    component.destroy();
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 1, 'the child was destroyed');
+    assert.equal(liveListeners(document), 0);
+    assert.deepEqual(target.childNodes, []);
+  });
+}
+
+test('hydration: a root component adopts the delivered root with no element created', async (t) => {
+  const modules = await loadNestedModules(t, rootPageSource, slotChildSource);
+  const { html, state } = modules.render();
+  assert.match(html, /^<section><h2 data-wizz-id="1">n0<\/h2>/, 'the child markup is the page markup');
+  assert.deepEqual(state, { count: 0, __wizz: { components: { '1': { open: true } } } });
+  const target = deliverMarkup(modules.document, html);
+  const root = target.childNodes[0];
+  const elementsBefore = modules.document.metrics.elements;
+  const component = modules.clientModule.hydrateComponent(target, {}, state);
+  assert.deepEqual(modules.warnings, []);
+  assert.equal(modules.document.metrics.elements, elementsBefore);
+  assert.equal(target.childNodes[0], root, 'the delivered root is kept');
+  component.destroy();
+  assert.deepEqual(target.childNodes, []);
+});
+
+test('hydration: a mismatch inside a root component remounts inside the same root', async (t) => {
+  // The decided contract (milestone 25 step 4): the root node's identity
+  // survives a fallback, so the parent's references to it stay valid; the
+  // fresh child renders inside it, as nested hydration always has.
+  countRowDestroys(t);
+  const modules = await loadNestedModules(t, rootPageSource, slotChildSource);
+  const { html, state } = modules.render();
+  const tampered = html.replace('>n0</h2>', '>zz</h2>');
+  assert.notEqual(tampered, html);
+  const target = deliverMarkup(modules.document, tampered);
+  const root = target.childNodes[0];
+  const component = modules.clientModule.hydrateComponent(target, {}, state);
+  assert.equal(modules.warnings.length, 1);
+  assert.equal(target.childNodes[0], root);
+  assert.equal(outline(target.childNodes[0]), 'section[section[h2["n0"] div[b["0"] ""] ""]]');
+  await fireEvent(elementsNamed(target, 'b')[0]);
+  assert.equal(outline(target.childNodes[0]), 'section[section[h2["n1"] div[b["1"] ""] ""]]');
+  component.destroy();
+  assert.equal(globalThis.__wizzTestRowsDestroyed, 1);
+  assert.equal(liveListeners(modules.document), 0);
+  assert.deepEqual(target.childNodes, []);
+});
+
+test('hydration: a root component with nothing delivered mounts fresh', async (t) => {
+  const modules = await loadNestedModules(t, rootPageSource, slotChildSource);
+  const { state } = modules.render();
+  const target = deliverMarkup(modules.document, '');
+  const component = modules.clientModule.hydrateComponent(target, {}, state);
+  assert.equal(modules.warnings.length, 1);
+  assert.match(modules.warnings[0], /expected root <Counter>, found nothing/);
+  assert.equal(outline(target.childNodes[0]), 'section[h2["n0"] div[b["0"] ""] ""]');
+  component.destroy();
+  assert.equal(liveListeners(modules.document), 0);
+  assert.deepEqual(target.childNodes, []);
+});
+
+const chainedRootSources = {
+  page: '<script>\nimport Middle from "./Middle.wizz";\nlet count = 0;\nfunction bump() { count += 1; }\n</script><Middle><b on:click={bump}>{count}</b></Middle>',
+  middle: '<script>\nimport Counter from "./Counter.wizz";\n</script><Counter title="m"><wizz:slot><i>middle fallback</i></wizz:slot></Counter>'
+};
+
+for (const mode of ['fresh mount', 'hydration']) {
+  test(mode + ': chained root components forward the outer content to the leaf root', async (t) => {
+    countRowDestroys(t);
+    const modules = await loadForwardingModules(t, chainedRootSources.page, chainedRootSources.middle, slotChildSource);
+    let target;
+    let component;
+    if (mode === 'hydration') {
+      const { html, state } = modules.serverModule.renderComponent();
+      assert.match(html, /^<section>/);
+      target = deliverMarkup(modules.document, html);
+      const elementsBefore = modules.document.metrics.elements;
+      component = modules.hydrateModule.hydrateComponent(target, {}, state);
+      assert.deepEqual(modules.warnings, []);
+      assert.equal(modules.document.metrics.elements, elementsBefore, 'adoption creates no elements');
+    } else {
+      target = modules.document.makeElement('div');
+      component = modules.freshModule.default(target);
+    }
+    assert.equal(target.childNodes.length, 1);
+    assert.equal(outline(target.childNodes[0]), 'section[h2["m"] div[b["0"] "" ""] ""]');
+    await fireEvent(elementsNamed(target, 'b')[0]);
+    assert.equal(outline(target.childNodes[0]), 'section[h2["m"] div[b["1"] "" ""] ""]');
+    component.destroy();
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 1);
+    assert.equal(liveListeners(modules.document), 0);
+    assert.deepEqual(target.childNodes, []);
+  });
+}
+
+// A root component used by a parent: in a branch, and as keyed rows.
+const rootUserSources = {
+  page: '<script>\nimport Middle from "./Middle.wizz";\nlet show = true;\nlet items = [{ id: "a" }, { id: "b" }, { id: "c" }];\n'
+    + 'function flip() { show = !show; }\nfunction reverse() { items = [...items].reverse(); }\nfunction drop() { items = items.slice(1); }\n</script>'
+    + '<main>{#if show}<Middle title="solo" />{/if}<div>{#each items as item (item.id)}<Middle title={item.id} />{/each}</div>'
+    + '<button on:click={flip}>f</button><em on:click={reverse}>r</em><u on:click={drop}>d</u></main>',
+  middle: '<script>\nimport Counter from "./Counter.wizz";\nexport let title = "m";\n</script><Counter title={title} />'
+};
+const headings = (target) => elementsNamed(target, 'h2').map(textOf);
+
+for (const mode of ['fresh mount', 'hydration']) {
+  test(mode + ': a root component works in a branch and as keyed rows, keeping row state', async (t) => {
+    countRowDestroys(t);
+    const modules = await loadForwardingModules(t, rootUserSources.page, rootUserSources.middle, slotChildSource);
+    let target;
+    let component;
+    if (mode === 'hydration') {
+      const { html, state } = modules.serverModule.renderComponent();
+      target = deliverMarkup(modules.document, html);
+      component = modules.hydrateModule.hydrateComponent(target, {}, state);
+      assert.deepEqual(modules.warnings, []);
+    } else {
+      target = modules.document.makeElement('div');
+      component = modules.freshModule.default(target);
+    }
+    assert.deepEqual(headings(target), ['solo', 'a', 'b', 'c']);
+    // Close row "b" (state inside the leaf), then reverse: the row moves with it.
+    await fireEvent(elementsNamed(target, 'h2')[2]);
+    await fireEvent(elementsNamed(target, 'em')[0]);
+    assert.deepEqual(headings(target), ['solo', 'c', 'b', 'a']);
+    const sections = elementsNamed(target, 'section');
+    assert.equal(outline(sections[2]), 'section[h2["b"] ""]', 'row b kept its closed state');
+    assert.equal(outline(sections[1]), 'section[h2["c"] div[i["empty"] ""] ""]');
+    // Closing the branch destroys its root component and removes its root.
+    await fireEvent(elementsNamed(target, 'button')[0]);
+    assert.deepEqual(headings(target), ['c', 'b', 'a']);
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 1);
+    await fireEvent(elementsNamed(target, 'button')[0]);
+    assert.deepEqual(headings(target), ['solo', 'c', 'b', 'a']);
+    // Removing a row destroys its instance.
+    await fireEvent(elementsNamed(target, 'u')[0]);
+    assert.deepEqual(headings(target), ['solo', 'b', 'a']);
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 2);
+    component.destroy();
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 5);
+    assert.equal(liveListeners(modules.document), 0);
+    assert.deepEqual(target.childNodes, []);
+  });
+}

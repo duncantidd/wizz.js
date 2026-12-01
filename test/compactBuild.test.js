@@ -385,7 +385,7 @@ function buildBoth(projectDirectory, options = {}) {
   const compacted = path.join(projectDirectory, 'dist-compact');
   const readableResult = buildProject(src, readable, silentLogger, { ...options });
   const compactResult = buildProject(src, compacted, silentLogger, { ...options, compact: true });
-  assert.deepEqual(readableResult, { compiledCount: 4, failedCount: 0 });
+  assert.deepEqual(readableResult, { compiledCount: 6, failedCount: 0 });
   assert.deepEqual(compactResult, readableResult);
   return { readable, compacted };
 }

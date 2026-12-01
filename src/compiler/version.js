@@ -308,14 +308,33 @@
 // server types static files with the adapter's table. No compiler, syntax,
 // or generated-output change: modules differ only in the version banner.
 //
+// compiler 1.30.0 / syntax 1.10.0 / output 1.17.0: milestone 25 step 4,
+// component tags at the template root. WIZZ-G010 is retired (kept in the
+// catalog, never reused or thrown). A component whose root is a component
+// tag owns no element: the child's root element is its root. create()
+// returns an empty text placeholder as the root; mountComponent attaches it
+// at the anchor and the deferred child mount puts the child's root in its
+// place, synchronously, then removes it. destroy() leaves root removal to
+// the child on a fresh mount (the child removes its own root) and removes
+// the adopted root itself only for a top-level adoption. The hydration walk
+// checks only that a root node exists and hands it to the child's
+// hydrateRoot(), which verifies the tag; a mismatch inside the child
+// remounts inside that same root, so the root node's identity is stable
+// for every parent reference (an item record's node, a branch's nodes).
+// The server renders the child in the root's place. Scoped styles stay per
+// component: the parent's data-wizz-s reaches the slot content it passes,
+// never the child's root. Syntax minor: a new accepted form. Output minor:
+// the new root structure. Templates with an element root are byte-identical
+// apart from the version banner.
+//
 // Bump rules: a breaking change to a contract bumps its major version and the
 // compiler's major version. Additive capabilities bump the affected minor
 // version. Fixes bump patch versions. The contract test in version.test.js
 // pins the current values so a bump can only happen deliberately.
 const VERSIONS = Object.freeze({
-  compiler: '1.29.1',
-  syntax: '1.9.0',
-  output: '1.16.0'
+  compiler: '1.30.0',
+  syntax: '1.10.0',
+  output: '1.17.0'
 });
 
 module.exports = { VERSIONS };
