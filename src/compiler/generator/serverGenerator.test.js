@@ -344,17 +344,60 @@ test('rejects each bodies that do not hold exactly one root element', () => {
   );
 });
 
-test('rejects nested blocks inside each bodies', () => {
-  // A block as the body root trips the shape check; the per-node
-  // restrictions fire for content nested inside the body root element.
+test('accepts nested blocks inside each bodies and gates what they contain', () => {
+  // A block as the body root still trips the shape check.
   assert.throws(
     () => assertServerRenderable(analyze('<main>{#each items as item}{#if item}<p>x</p>{/if}{/each}</main>')),
     /Each blocks must contain exactly one root element at 1:7\./
   );
+  // WIZZ-G005 is retired: nested blocks render server-side.
+  assert.doesNotThrow(() => assertServerRenderable(analyze('<main>{#each items as item}<div>{#if item}x{:else}y{/if}{#each item.ys as y}<b>{y}</b>{/each}</div>{/each}</main>')));
+  // Content inside nested blocks meets the same gate as anywhere else.
   assert.throws(
-    () => assertServerRenderable(analyze('<main>{#each items as item}<div>{#if item}x{/if}</div>{/each}</main>')),
-    /Each block bodies do not support 'IfBlock' nodes yet at 1:\d+\./
+    () => assertServerRenderable(analyze('<main>{#each items as item}<div>{#if item}<br>x</br>{/if}</div>{/each}</main>')),
+    (error) => error.code === 'WIZZ-G021'
   );
+  assert.throws(
+    () => assertServerRenderable(analyze('<main>{#each items as item}<div>{#each item.ys as y}<b on:click>x</b>{/each}</div>{/each}</main>')),
+    (error) => error.code === 'WIZZ-G012'
+  );
+  // A nested list keeps the one-root rule.
+  assert.throws(
+    () => assertServerRenderable(analyze('<main>{#each items as item}<div>{#each item.ys as y}<b>1</b><b>2</b>{/each}</div>{/each}</main>')),
+    (error) => error.code === 'WIZZ-G003'
+  );
+});
+
+test('nested blocks in rows render their taken branch and inner rows between markers', async () => {
+  const { html } = await renderSource('<script>\nlet items = [{ on: true, ys: [1, 2] }, { on: false, ys: [] }];\n</script><main>{#each items as item}<div>{#if item.on}<p>on</p>{:else}<p>off</p>{/if}{#each item.ys as y}<b>{y}</b>{/each}</div>{/each}</main>');
+  assert.equal(html.replace(/ data-wizz-id="\d+"/g, ''), '<main><div><!-- --><p>on</p><!-- --><b>1</b><b>2</b></div><div><!-- --><p>off</p><!-- --></div></main>');
+});
+
+test('an each block between two text runs is separated by one marker, and only then', async () => {
+  const { html: plain } = await renderSource('<script>\nlet xs = [];\n</script><main><ul>{#each xs as x}<li>{x}</li>{/each}</ul></main>');
+  assert.doesNotMatch(plain, /<!--/, 'no text neighbors, no marker');
+  const { html: formatted } = await renderSource('<script>\nlet xs = [];\n</script><main><ul>\n  {#each xs as x}\n    <li>{x}</li>\n  {/each}\n</ul></main>');
+  assert.match(formatted, /<ul[^>]*>\n  <!-- -->\n<\/ul>/);
+  // Any number of consecutive lists between two text runs get one marker.
+  const { html: pair } = await renderSource('<script>\nlet a = [];\nlet b = [];\n</script><main><div>\n  {#each a as x}<i>{x}</i>{/each}{#each b as y}<b>{y}</b>{/each}\n</div></main>');
+  assert.match(pair, /<div[^>]*>\n  <!-- -->\n<\/div>/);
+  // A list after an element and before text needs none.
+  const { html: afterElement } = await renderSource('<script>\nlet xs = [];\n</script><main><div><hr />{#each xs as x}<i>{x}</i>{/each}\n</div></main>');
+  assert.doesNotMatch(afterElement, /<!--/);
+});
+
+test('a nested list may reuse its row item name: the collection is read before the loop binds', async () => {
+  const { html } = await renderSource('<script>\nlet rows = [{ cells: [1, 2] }];\n</script><main>{#each rows as item}<div>{#each item.cells as item}<span>{item}</span>{/each}</div>{/each}</main>');
+  assert.equal(html.replace(/ data-wizz-id="\d+"/g, ''), '<main><div><span>1</span><span>2</span></div></main>');
+  const server = generateServerComponent(analyze('<script>\nlet rows = [];\n</script><main>{#each rows as row}<p>{row}</p>{/each}</main>'));
+  assert.match(server, /const __wizzItems_1 = rows;\n\s+for \(const row of __wizzItems_1\) \{/);
+});
+
+test('components in nested rows key their slices by composed positions', () => {
+  const source = eachCounterSource('<li>{#each item.tags as tag}<Counter n={tag} />{/each}</li>');
+  const server = generateServerComponent(analyze(source), { componentServerRenderable: { Counter: true } });
+  assert.match(server, /const __wizzItems_2 = item\.tags;\n\s+let __wizzOrdinal_2 = 0;\n\s+for \(const tag of __wizzItems_2\) \{/);
+  assert.match(server, /__wizzChildStates\["1:" \+ __wizzOrdinal_1 \+ ":" \+ __wizzOrdinal_2\]/);
 });
 
 // Milestone 25 step 1: WIZZ-G004 is retired. Component tags inside each
@@ -434,7 +477,7 @@ test('static and each-body tags of one import keep distinct slice keys', async (
 test('lists without components keep their exact server emission', () => {
   const moduleSource = generateServer('<script>\nlet items = [1];\n</script><main><ul>{#each items as item}<li>{item}</li>{/each}</ul></main>');
   assert.doesNotMatch(moduleSource, /__wizzOrdinal/);
-  assert.match(moduleSource, /for \(const item of items\) \{/);
+  assert.match(moduleSource, /const __wizzItems_1 = items;\n\s+for \(const item of __wizzItems_1\) \{/);
 });
 
 test('accepts event directives inside each bodies and keeps them out of the markup', async () => {

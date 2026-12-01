@@ -612,17 +612,17 @@ const TEMPLATE_LIMITS = Object.freeze([
   },
   {
     area: '`{#each}` collection',
-    supported: 'A bare identifier naming a top-level `let` array, keyed `(item.id)` or keyless.',
-    limit: 'No member collections (`state.items`) or index alias (`item, i`). A `const` collection renders once. An in-place method (`items.push(x)`) changes the array without an update until the name is assigned.',
+    supported: 'A top-level `let` array named directly (`items`) or through a member path (`store.items`; inside a row, the item variable too: `{#each group.tags as tag}`), keyed `(item.id)` or keyless. A member-path list re-renders when its root name is assigned.',
+    limit: 'No index alias (`item, i`) and no computed collection (`items[0]`, `items.filter(f)`). A `const` collection renders once. An in-place method (`items.push(x)`) changes the array without an update until the name is assigned.',
     failure: 'Syntax: WIZZ-P002; `const`: silent; an in-place call with no later assignment in its function: warning WIZZ-G027',
     workaround: 'Assign after mutating, `items.push(x); items = items;` (the assignment is the trigger, not a new reference; in-place-changed items re-render too), or assign a copy: `items = [...items, x]`. Store any index or flag you need on the items themselves.'
   },
   {
     area: '`{#each}` body',
-    supported: 'Exactly one root per item: a native element or a component tag (`<TodoItem todo={todo} />`), and components anywhere inside the item element. Text, dynamic attributes, and component props update when the collection is assigned. Each row gets its own component instance: it mounts with the item, is destroyed with it, and keeps its own state when a keyed item moves (keyless rows reuse instances by position). `on:` handlers anywhere in the item run with the item variable in scope (`on:click={() => remove(item.id)}`); they attach per item and detach when the item is removed.',
-    limit: 'No nested `{#if}`/`{#each}` (WIZZ-G005); one root only (WIZZ-G003); the block must sit inside a native element. A row re-renders only when the collection is assigned, so a row prop or text that reads other state (`selected={current}`) keeps its old value until then. A handler expression is evaluated once per item, so `on:click={makeHandler(item)}` keeps the handler built from the item\'s first value.',
+    supported: 'Exactly one root per item: a native element or a component tag (`<TodoItem todo={todo} />`), and components anywhere inside the item element. Text, dynamic attributes, component props, and nested blocks update when the collection is assigned. `{#if}` and `{#each}` blocks nest at any depth inside the item, with the item variable in scope for their tests and collections; a closed branch or removed row releases everything it created. Each row gets its own component instance: it mounts with the item, is destroyed with it, and keeps its own state when a keyed item moves (keyless rows reuse instances by position). `on:` handlers anywhere in the item run with the item variable in scope (`on:click={() => remove(item.id)}`); they attach per item and detach when the item is removed.',
+    limit: 'One root only (WIZZ-G003), so a block cannot be the item root; the block must sit inside a native element. A row re-renders only when the collection is assigned, so a row prop, text, or nested `{#if}` test that reads other state (`selected={current}`, `{#if editing === item.id}`) keeps its old value until then. A handler expression is evaluated once per item, so `on:click={makeHandler(item)}` keeps the handler built from the item\'s first value.',
     failure: 'Compile error; a stale `makeHandler(item)` or outer-state read: silent',
-    workaround: 'Write per-row handlers as inline arrows, which read the item when they run: `on:click={() => pick(item.id)}`. Pass row components the item and a stable callback (`<TodoItem todo={todo} onRemove={remove} />`, the child calls `onRemove(todo.id)`). Arrows are not valid in props (`onRemove={() => remove(todo.id)}` is WIZZ-P032), and a prop that calls a function returning a new one (`onRemove={makeRemover(todo.id)}`) is a new value on every list update, which re-renders its row. Put per-row flags and variants (`selected`, a class suffix) on the items themselves.'
+    workaround: 'Assign the collection after changing state its rows read (`editing = id; items = items;`). Write per-row handlers as inline arrows, which read the item when they run: `on:click={() => pick(item.id)}`. Pass row components the item and a stable callback (`<TodoItem todo={todo} onRemove={remove} />`, the child calls `onRemove(todo.id)`). Arrows are not valid in props (`onRemove={() => remove(todo.id)}` is WIZZ-P032), and a prop that calls a function returning a new one (`onRemove={makeRemover(todo.id)}`) is a new value on every list update, which re-renders its row. Put per-row flags and variants (`selected`, a class suffix) on the items themselves.'
   },
   {
     area: 'Dynamic attributes',
@@ -752,12 +752,14 @@ Directives:
 - {#if condition} ... {:else} ... {/if} — the branch is replaced when a
   reactive let or prop the condition reads changes.
 - {#each items as item (item.id)} ... {/each} — keyed, or keyless for
-  positional identity. The collection must be a reactive let, the block
-  must sit inside a native element, and the body must contain exactly one
-  root: a native element or a component tag. on: handlers inside the body
-  see the item variable: on:click={() => remove(item.id)}. A row updates
-  only when the collection is assigned. Each bodies do not support nested
-  blocks (compile-time error, never silent).
+  positional identity. The collection is a reactive let or a member path
+  (store.items; inside a row, row.cells), and the block must sit inside a
+  native element. The body must contain exactly one
+  root: a native element or a component tag. Inside that root, {#if} and
+  {#each} nest at any depth and see the item variable. on: handlers inside
+  the body see the item variable: on:click={() => remove(item.id)}. A row,
+  and every block nested in it, updates only when the collection is
+  assigned.
 
 Components:
 - Import a component with a default import from a .wizz path and render it

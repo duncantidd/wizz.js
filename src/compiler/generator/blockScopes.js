@@ -1,7 +1,7 @@
 // src/compiler/generator/blockScopes.js
 //
-// Block scopes: the ownership model behind reactive `{#if}` branches and
-// `on:` listeners inside `{#each}` items.
+// Block scopes: the ownership model behind reactive `{#if}` branches,
+// `{#each}` items, and the blocks nested inside items (listScopes.js).
 //
 // Everything a branch creates belongs to a scope record:
 //
@@ -83,22 +83,33 @@ const isReactiveIf = (node) => node.type === 'IfBlock' && node.dependencies?.len
  *
  * Only the root element's subtree is walked, matching what create() renders.
  * @param {Object} templateAST - The analyzed template AST.
- * @returns {{ifIds: Map<Object, number>, scopedListeners: boolean, needsDrop: boolean}}
+ * @returns {{ifIds: Map<Object, number>, scopedListeners: boolean, needsIfHelpers: boolean, needsDrop: boolean}}
  *   `ifIds` numbers reactive if blocks in template order; `scopedListeners`
  *   reports an `on:` directive inside a reactive branch or an each item (it
- *   attaches through `__wizzOn`); `needsDrop` reports that the component
- *   scope needs its `__wizzDrop` array.
+ *   attaches through `__wizzOn`); `needsIfHelpers` reports a numbered block
+ *   or an if block inside an each item (both run on __wizzIfBlock); and
+ *   `needsDrop` reports that the component scope needs its `__wizzDrop`
+ *   array.
  */
 function analyzeBlocks(templateAST) {
   const ifIds = new Map();
   let scopedListeners = false;
   let listenersInEach = false;
   let componentsInEach = false;
+  let blocksInEach = false;
+  let ifsInEach = false;
 
   function walk(node, scoped, insideEach) {
     if (insideEach && node.componentId != null) componentsInEach = true;
     if (node.type === 'IfBlock') {
-      const reactive = isReactiveIf(node);
+      // An if block inside an each item belongs to the item record (see
+      // listScopes.js) and is never numbered here: its makers are local to the
+      // item, so no factory-scope maker or adopted scope exists for it.
+      if (insideEach) {
+        blocksInEach = true;
+        ifsInEach = true;
+      }
+      const reactive = !insideEach && isReactiveIf(node);
       if (reactive) ifIds.set(node, ifIds.size + 1);
       // The parser's `children` alias repoints to the alternate at {:else},
       // so both branches are walked explicitly.
@@ -107,6 +118,7 @@ function analyzeBlocks(templateAST) {
       return;
     }
     if (node.type === 'EachBlock') {
+      if (insideEach) blocksInEach = true;
       (node.children || []).forEach((child) => walk(child, true, true));
       return;
     }
@@ -120,25 +132,49 @@ function analyzeBlocks(templateAST) {
 
   const rootElement = (templateAST.children || []).find((node) => node.type === 'Element');
   if (rootElement) walk(rootElement, false, false);
-  return { ifIds, scopedListeners, needsDrop: ifIds.size > 0 || listenersInEach || componentsInEach };
-}
-
-/** Reports whether an each body carries any `on:` directive. */
-function eachHasListeners(eachNode) {
-  const scan = (node) => node.type === 'Element'
-    && ((node.attributes || []).some(isEventAttribute) || (node.children || []).some(scan));
-  return (eachNode.children || []).some(scan);
+  return {
+    ifIds,
+    scopedListeners,
+    // Item-level if blocks run on the same __wizzIfBlock helper.
+    needsIfHelpers: ifIds.size > 0 || ifsInEach,
+    needsDrop: ifIds.size > 0 || listenersInEach || componentsInEach || blocksInEach
+  };
 }
 
 /**
- * Reports whether an each body renders an imported component tag. Such
- * items own their child instances through the record's `drop` array, like
- * listeners. Component tags are recognized by the analyzer's `componentId`.
+ * Reports whether any node of an each body, at any depth (through nested
+ * `{#if}` branches and nested `{#each}` bodies), satisfies `test`.
+ * IfBlock.children aliases one branch, so both branches are walked.
+ */
+function eachBodySome(eachNode, test) {
+  const scan = (node) => test(node)
+    || (node.type === 'IfBlock'
+      ? (node.consequent || []).some(scan) || (node.alternate || []).some(scan)
+      : (node.children || []).some(scan));
+  return (eachNode.children || []).some(scan);
+}
+
+/** Reports whether an each body carries any `on:` directive, at any depth. */
+function eachHasListeners(eachNode) {
+  return eachBodySome(eachNode, (node) => node.type === 'Element' && (node.attributes || []).some(isEventAttribute));
+}
+
+/**
+ * Reports whether an each body renders an imported component tag, at any
+ * depth. Such items own their child instances through the record's `drop`
+ * array, like listeners, and defer their mounts until the item is attached.
+ * Component tags are recognized by the analyzer's `componentId`.
  */
 function eachHasComponents(eachNode) {
-  const scan = (node) => node.type === 'Element'
-    && (node.componentId != null || (node.children || []).some(scan));
-  return (eachNode.children || []).some(scan);
+  return eachBodySome(eachNode, (node) => node.type === 'Element' && node.componentId != null);
+}
+
+/**
+ * Reports whether an each body nests an `{#if}` or `{#each}` block, at any
+ * depth. Such items own the nested blocks through the record's `drop` array.
+ */
+function eachHasBlocks(eachNode) {
+  return eachBodySome(eachNode, (node) => node.type === 'IfBlock' || node.type === 'EachBlock');
 }
 
 /**
@@ -147,12 +183,21 @@ function eachHasComponents(eachNode) {
  * rendered, so every row's child gets its own slice. The server render and
  * the hydration walk both key by position (never by the author's item key,
  * which is arbitrary data), and the result is always `<digits>:<digits>`,
- * so it can never name a prototype property.
+ * so it can never name a prototype property. Nested lists compose their
+ * ordinals (`<outer> + ":" + <inner>`, see composeOrdinalSource), giving
+ * `<digits>:<digits>:<digits>` keys under the same guarantee.
  * @param {Object} componentNode - The component tag.
  * @param {string} ordinalSource - Source of the item's numeric position.
  * @returns {string} Source of the key expression.
  */
 const itemSliceKeySource = (componentNode, ordinalSource) => `${JSON.stringify(`${componentNode.componentId}:`)} + ${ordinalSource}`;
+
+/**
+ * Source of an item's position within every enclosing list: the outer
+ * ordinal source (or null at the outermost list) joined to this list's own.
+ * The server render and the hydration walk build it identically.
+ */
+const composeOrdinalSource = (outerSource, ownSource) => (outerSource ? `${outerSource} + ":" + ${ownSource}` : ownSource);
 
 const makerName = (id, key) => `__wizzIfMake_${id}_${key}`;
 
@@ -169,7 +214,9 @@ module.exports = {
   analyzeBlocks,
   eachHasListeners,
   eachHasComponents,
+  eachHasBlocks,
   itemSliceKeySource,
+  composeOrdinalSource,
   isEventAttribute,
   isReactiveIf,
   makerName,

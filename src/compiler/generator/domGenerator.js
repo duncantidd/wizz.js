@@ -2,125 +2,9 @@
 const { CodeBuilder } = require('./codeBuilder');
 const { CODES, compilerDiagnostic } = require('../diagnostics.js');
 const { attributeWriteSource } = require('./attributePolicy');
-const { analyzeBlocks, eachHasListeners, eachHasComponents, isEventAttribute, isReactiveIf, makerName, ifRecheckSource } = require('./blockScopes');
-
-/**
- * Validates an `on:` directive and returns its listener parts.
- * @param {Object} attribute - The `on:` attribute.
- * @param {WeakMap<Object, string>} handlerSources - Instrumented handler sources.
- * @returns {{eventName: string, handler: string}}
- */
-function eventListenerParts(attribute, handlerSources) {
-  const eventName = attribute.name.slice(3);
-  const handlerExpression = attribute.value?.trim();
-  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(eventName)) {
-    throw compilerDiagnostic(CODES.generator.invalidEventDirective, `Invalid event directive '${attribute.name}'.`);
-  }
-  if (!handlerExpression) {
-    throw compilerDiagnostic(CODES.generator.eventMissingHandler, `Event directive '${attribute.name}' requires a handler expression.`);
-  }
-  return { eventName, handler: handlerSources.get(attribute) ?? handlerExpression };
-}
-
-// Component attributes are props, not DOM attributes: imported component tags
-// create no element, so native attribute semantics never apply to them.
-// Static attributes pass their string, bare attributes pass `true`, dynamic
-// attributes pass the evaluated expression.
-function buildComponentPropsSource(node) {
-  const entries = [];
-  for (const attribute of node.attributes || []) {
-    if (attribute.name === '__proto__') {
-      throw compilerDiagnostic(CODES.generator.propAttributeNameInvalid, `'${attribute.name}' cannot be used as a prop name on <${node.name}>.`);
-    }
-    if (attribute.name.startsWith('on:')) {
-      throw compilerDiagnostic(CODES.generator.eventOnComponent, `Event directive '${attribute.name}' is not supported on component <${node.name}>; component attributes become props.`);
-    }
-    if (attribute.dynamic) {
-      entries.push(`${JSON.stringify(attribute.name)}: ${attribute.value}`);
-    } else if (attribute.value === null) {
-      entries.push(`${JSON.stringify(attribute.name)}: true`);
-    } else {
-      entries.push(`${JSON.stringify(attribute.name)}: ${JSON.stringify(attribute.value)}`);
-    }
-  }
-  return entries.length === 0 ? '{}' : `{ ${entries.join(', ')} }`;
-}
-
-/**
- * Validates a component tag rendered inside an each item and returns what the
- * list generators (create() and the hydration walk's fresh items) emit for it.
- * The child instance lives in a variable local to the item, not in a
- * factory-scope reference: every row has its own. update() hands it every
- * dynamic prop through setProps(), whose Object.is check skips unchanged
- * values, so a row whose props did not change does not re-render. A child
- * that declares no props has no setProps() (the parent compiles without
- * seeing the child), so the call is guarded: undeclared attributes are
- * ignored, as the component-tag contract says.
- * @param {Object} node - The component tag.
- * @returns {{propsSource: string, childVar: string, setPropsSource: string|null}}
- */
-function itemComponentParts(node) {
-  if (node.componentId == null) {
-    throw compilerDiagnostic(CODES.generator.missingComponentId, `Component <${node.name}> is missing its componentId; run the analyzer before generation.`);
-  }
-  if (node.children.length > 0) {
-    throw compilerDiagnostic(CODES.generator.componentChildrenUnsupported, `Component <${node.name}> does not support children.`);
-  }
-  // Validates prop names (no `__proto__`) and rejects `on:` before any of
-  // the names below are spliced into an object literal.
-  const propsSource = buildComponentPropsSource(node);
-  const childVar = `__wizzChild_${node.componentId}`;
-  const dynamic = (node.attributes || []).filter((attribute) => attribute.dynamic);
-  const setPropsSource = dynamic.length === 0
-    ? null
-    : `if (${childVar} && ${childVar}.setProps) ${childVar}.setProps({ ${dynamic.map((attribute) => `${JSON.stringify(attribute.name)}: ${attribute.value}`).join(', ')} });`;
-  return { propsSource, childVar, setPropsSource };
-}
-
-/**
- * Lines of the deferred mount for a component inside an each item. The
- * placeholder holds the tag's position until the item is attached; the child
- * then inserts its root before it, the placeholder leaves, and the item's
- * `drop` array takes ownership of the instance. A component that is the
- * item's root becomes the record's node, so keyed moves and removals act on
- * the child's own root. mountComponent inserts the root synchronously before
- * its anchor, so the anchor's previous sibling is that root.
- * @param {Object} node - The component tag.
- * @param {string} placeholderVar - The placeholder text node variable.
- * @param {ReturnType<typeof itemComponentParts>} parts - From itemComponentParts.
- * @param {boolean} isRoot - Whether the tag is the item's root.
- * @returns {string[]} Source lines, unindented.
- */
-function itemComponentMountLines(node, placeholderVar, parts, isRoot) {
-  return [
-    '__wizzMounts.push(() => {',
-    `  const __wizzMountParent = ${placeholderVar}.parentNode;`,
-    `  ${parts.childVar} = ${node.name}(__wizzMountParent, ${parts.propsSource}, ${placeholderVar});`,
-    ...(isRoot ? [`  __wizzRecord.node = ${placeholderVar}.previousSibling;`] : []),
-    `  __wizzMountParent.removeChild(${placeholderVar});`,
-    `  __wizzDrop.push(() => ${parts.childVar}.destroy());`,
-    '});'
-  ];
-}
-
-/**
- * Source that drops one removed record. Records with children run their
- * disposers first: a freshly mounted child's destroy() removes its own root,
- * while an adopted (hydrated) child leaves it in place, so the node is
- * removed only if it is still attached to the list's parent.
- * @param {string} parentSource - The list parent expression.
- * @param {boolean} ownsScope - Whether records carry a `drop` array.
- * @param {boolean} hasComponents - Whether items render component tags.
- * @returns {string} Statements for a `__wizzRecord` in scope.
- */
-function removeRecordSource(parentSource, ownsScope, hasComponents) {
-  if (hasComponents) {
-    return `for (const __wizzDropItem of __wizzRecord.drop) __wizzDropItem(); if (__wizzRecord.node.parentNode === ${parentSource}) ${parentSource}.removeChild(__wizzRecord.node);`;
-  }
-  return ownsScope
-    ? `${parentSource}.removeChild(__wizzRecord.node); for (const __wizzDropItem of __wizzRecord.drop) __wizzDropItem();`
-    : `${parentSource}.removeChild(__wizzRecord.node);`;
-}
+const { analyzeBlocks, isEventAttribute, isReactiveIf, makerName, ifRecheckSource } = require('./blockScopes');
+const { eventListenerParts, buildComponentPropsSource } = require('./templateParts');
+const { createListEmitter, collectionRoot, listDropSource, itemComponentParts, itemComponentMountLines, removeRecordSource } = require('./listScopes');
 
 /**
  * Collects the factory-scope reference variable names for component tags that
@@ -185,6 +69,7 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
   // the update-target variables the current branch maker assigns.
   let scope = null;
   const importedComponents = new Set(componentImports.map((component) => component.name));
+  const lists = createListEmitter({ importedComponents, handlerSources, nextId: () => ++nodeCounter });
 
   builder.add('function __wizzCreate(__wizzCtx) {')
         .indent()
@@ -235,158 +120,20 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
   function walk(node, parentVarName, top = false) {
     if (node.type === 'EachBlock') {
       if (!parentVarName) throw compilerDiagnostic(CODES.generator.eachOutsideElement, 'Each blocks must be nested inside an element.');
-      const contentNodes = node.children.filter((child) => child.type !== 'Text' || child.value.trim() !== '');
-      if (contentNodes.length !== 1 || contentNodes[0].type !== 'Element') {
-        throw compilerDiagnostic(CODES.generator.eachRootCount, 'Each blocks must contain exactly one root element.');
-      }
-
+      // Items, and the blocks nested inside them, are built by the shared
+      // list emitter (listScopes.js), which the hydration walk also uses for
+      // items added after adoption.
       const listId = ++nodeCounter;
       const anchorName = `__wizzAnchor_${listId}`;
-      const recordsName = `__wizzRecords_${listId}`;
-      const createName = `__wizzCreateItem_${listId}`;
-      const updateName = `__wizzUpdateList_${listId}`;
-      const itemRoot = contentNodes[0];
-      // Items with listeners or child components own them through a
-      // per-record `drop` array.
-      const hasListeners = eachHasListeners(node);
-      const hasComponents = eachHasComponents(node);
-      const ownsScope = hasListeners || hasComponents;
-      const rootIsComponent = importedComponents.has(itemRoot.name);
-      // Child components inside items mount once the item is attached:
-      // createItem queues them on `__wizzMounts`, which updateList runs after
-      // inserting its records (or hands to the enclosing scope's deferred
-      // mounts on the first pass, before this tree is in the document).
-      const itemComponents = new Map();
-
       builder.add(`const ${anchorName} = document.createTextNode("");`);
       attach(parentVarName, anchorName, top);
-      builder.add(`const ${recordsName} = new Map();`)
-        .add(`function ${createName}(${node.item}${hasComponents ? ', __wizzMounts' : ''}) {`).indent();
-      if (ownsScope) builder.add('const __wizzDrop = [];');
-
-      const listNodeVariables = new Map();
-      function walkListNode(listNode, listParentName) {
-        const listVarName = `__wizzNode_${++nodeCounter}`;
-        listNodeVariables.set(listNode, listVarName);
-        if (listNode.type === 'Element' && importedComponents.has(listNode.name)) {
-          const parts = itemComponentParts(listNode);
-          itemComponents.set(listNode, parts);
-          builder.add(`const ${listVarName} = document.createTextNode("");`)
-            .add(`let ${parts.childVar} = null;`);
-          if (listParentName) builder.add(`${listParentName}.appendChild(${listVarName});`);
-          itemComponentMountLines(listNode, listVarName, parts, listNode === itemRoot).forEach((line) => builder.add(line));
-          return listVarName;
-        }
-        if (listNode.type === 'Element') {
-          builder.add(`const ${listVarName} = document.createElement(${JSON.stringify(listNode.name)});`);
-          for (const attribute of listNode.attributes || []) {
-            if (attribute.dynamic) {
-              builder.add(attributeWriteSource(listVarName, attribute.name, attribute.value, { bind: attribute.bind }));
-            } else if (isEventAttribute(attribute)) {
-              // The handler expression is evaluated once per item, with the
-              // item variable in scope; update() below keeps that variable
-              // pointing at the item's latest value.
-              const { eventName, handler } = eventListenerParts(attribute, handlerSources);
-              builder.add(`__wizzDrop.push(__wizzOn(${listVarName}, ${JSON.stringify(eventName)}, ${handler}));`);
-            } else {
-              builder.add(attribute.value === null
-                ? `${listVarName}.setAttribute(${JSON.stringify(attribute.name)}, "");`
-                : `${listVarName}.setAttribute(${JSON.stringify(attribute.name)}, ${JSON.stringify(attribute.value)});`);
-            }
-          }
-        } else if (listNode.type === 'Text') {
-          builder.add(`const ${listVarName} = document.createTextNode(${JSON.stringify(listNode.value)});`);
-        } else if (listNode.type === 'Expression') {
-          builder.add(`const ${listVarName} = document.createTextNode(String(${listNode.value}));`);
-        } else {
-          throw compilerDiagnostic(CODES.generator.eachBodyUnsupported, `Each block bodies do not support '${listNode.type}' nodes yet.`);
-        }
-        if (listParentName) builder.add(`${listParentName}.appendChild(${listVarName});`);
-        (listNode.children || []).forEach((child) => walkListNode(child, listVarName));
-        return listVarName;
-      }
-      const itemRootName = walkListNode(itemRoot, null);
-      // The record is named when a root component's mount must repoint its
-      // node at the child's root.
-      builder.add(hasComponents ? 'const __wizzRecord = {' : 'return {')
-        .indent()
-        .add(`node: ${itemRootName},`);
-      if (ownsScope) {
-        // Handlers and deferred child mounts close over the item parameter,
-        // so an update rebinds it: a keyed item replaced by a new object must
-        // not leave them reading the old one.
-        builder.add('drop: __wizzDrop,')
-          .add('update(__wizzItem) {').indent()
-          .add(`${node.item} = __wizzItem;`);
-      } else {
-        builder.add(`update(${node.item}) {`).indent();
-      }
-
-      function emitListUpdates(listNode) {
-        const listVarName = listNodeVariables.get(listNode);
-        if (itemComponents.has(listNode)) {
-          const { setPropsSource } = itemComponents.get(listNode);
-          if (setPropsSource) builder.add(setPropsSource);
-          return;
-        }
-        if (listNode.type === 'Element') {
-          for (const attribute of listNode.attributes || []) {
-            if (!attribute.dynamic) continue;
-            builder.add(attributeWriteSource(listVarName, attribute.name, attribute.value, { bind: attribute.bind }));
-          }
-          (listNode.children || []).forEach((child, childIndex) => {
-            if (child.type === 'Expression') builder.add(`${listVarName}.childNodes[${childIndex}].nodeValue = String(${child.value});`);
-            emitListUpdates(child);
-          });
-        }
-      }
-      emitListUpdates(itemRoot);
-      builder.dedent().add('}')
-        .dedent().add('};');
-      if (hasComponents) builder.add('return __wizzRecord;');
-      const removeRecord = removeRecordSource(parentVarName, ownsScope, hasComponents);
-      builder.dedent().add('}')
-        // The `__wizz` prefix keeps these locals clear of the author's item and
-        // collection names, which share this scope.
-        .add(`function ${updateName}(__wizzItems${hasComponents ? ', __wizzMounts' : ''}) {`).indent();
-      // Without a deferred list, mounts run once this pass placed its records.
-      if (hasComponents) builder.add('const __wizzPendingMounts = __wizzMounts || [];');
-      builder.add('const __wizzNext = new Map();')
-        .add('const __wizzSeen = new Set();')
-        .add(`__wizzItems.forEach((${node.item}${node.key ? '' : `, __wizzIndex_${listId}`}) => {`).indent()
-        .add(node.key ? `const __wizzKey = ${node.item}.${node.key};` : `const __wizzKey = __wizzIndex_${listId};`)
-        .add('if (__wizzSeen.has(__wizzKey)) throw new Error("Each block keys must be unique.");')
-        .add('__wizzSeen.add(__wizzKey);')
-        .add(`let __wizzRecord = ${recordsName}.get(__wizzKey);`)
-        .add(`if (__wizzRecord) __wizzRecord.update(${node.item});`)
-        .add(`else __wizzRecord = ${createName}(${node.item}${hasComponents ? ', __wizzPendingMounts' : ''});`)
-        .add(`${parentVarName}.insertBefore(__wizzRecord.node, ${anchorName});`)
-        .add('__wizzNext.set(__wizzKey, __wizzRecord);')
-        .dedent().add('});')
-        .add(`${recordsName}.forEach((__wizzRecord, __wizzKey) => { if (!__wizzNext.has(__wizzKey)) ${ownsScope ? `{ ${removeRecord} }` : removeRecord} });`)
-        .add(`${recordsName}.clear();`)
-        .add(`__wizzNext.forEach((__wizzRecord, __wizzKey) => ${recordsName}.set(__wizzKey, __wizzRecord));`);
-      if (hasComponents) builder.add('if (!__wizzMounts) for (const __wizzMount of __wizzPendingMounts) __wizzMount();');
-      builder.dedent().add('}')
-        .add(`${updateName}(${node.collection}${hasComponents ? ', __wizzChildMounts' : ''});`)
-        .add(`__wizzLists.push((__wizzChanged) => { if (__wizzChanged.${node.collection}) ${updateName}(${node.collection}); });`);
-      if (ownsScope || top) {
-        // The owning scope releases the live records: their listeners and
-        // children always, and their nodes when the list sits directly in a
-        // replaced branch (deeper lists leave the DOM with the element that
-        // holds them).
-        builder.add('__wizzDrop.push((__wizzDetach) => {').indent()
-          .add(`${recordsName}.forEach((__wizzRecord) => {`).indent();
-        if (ownsScope) builder.add('for (const __wizzDropItem of __wizzRecord.drop) __wizzDropItem();');
-        if (top) {
-          builder.add(hasComponents
-            ? `if (__wizzDetach && __wizzRecord.node.parentNode === ${parentVarName}) ${parentVarName}.removeChild(__wizzRecord.node);`
-            : `if (__wizzDetach) ${parentVarName}.removeChild(__wizzRecord.node);`);
-        }
-        builder.dedent().add('});')
-          .add(`${recordsName}.clear();`)
-          .dedent().add('});');
-      }
+      const list = lists.emitListFunctions(builder, node, { id: listId, parentSource: parentVarName, anchorSource: anchorName });
+      // Child mounts of the first pass wait for this scope's deferred mounts:
+      // the tree is not in the document yet.
+      builder.add(`${list.updateName}(${node.collection}${list.shape.hasComponents ? ', __wizzChildMounts' : ''});`)
+        .add(`__wizzLists.push((__wizzChanged) => { if (__wizzChanged.${collectionRoot(node)}) ${list.updateName}(${node.collection}); });`);
+      const drop = listDropSource(list.recordsName, parentVarName, list.shape, top);
+      if (drop) builder.add(`__wizzDrop.push(${drop});`);
       return null;
     }
     if (node.type === 'IfBlock') {

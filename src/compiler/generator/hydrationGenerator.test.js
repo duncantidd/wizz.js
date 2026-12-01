@@ -225,14 +225,15 @@ test('emits per-list machinery for each blocks', () => {
     '<script>let fruits = [{ id: 1, name: "apple" }];</script><ul>{#each fruits as fruit (fruit.id)}<li>{fruit.name}</li>{/each}</ul>'
   );
 
-  assert.match(source, /function __wizzHydrateList_1\(__wizzParent, __wizzStart\) \{/);
+  assert.match(source, /function __wizzHydrateList_2\(__wizzParent, __wizzStart\) \{/);
   assert.match(source, /const __wizzKey = fruit\.id;/);
-  assert.match(source, /if \(__wizzRecords_1\.has\(__wizzKey\)\) __wizzProblems\.push\('Each block keys must be unique\.'\);/);
+  assert.match(source, /if \(__wizzRecords_2\.has\(__wizzKey\)\) __wizzProblems\.push\('Each block keys must be unique\.'\);/);
   // The anchor is created during hydration: an empty text node cannot
   // survive HTML serialization.
-  assert.match(source, /__wizzAnchor_1 = document\.parentNode\.createTextNode|__wizzAnchor_1 = document\.createTextNode\(''\);/);
-  // Future client updates flow through the rebuilt records map.
-  assert.match(source, /__wizzLists\.push\(\(__wizzChanged\) => \{ if \(__wizzChanged\.fruits\) __wizzHydrateUpdateList_1\(\); \}\);/);
+  assert.match(source, /__wizzAnchor_2 = document\.createTextNode\(''\);/);
+  // Future client updates flow through the rebuilt records map, with the
+  // same update function create() emits (listScopes.js).
+  assert.match(source, /__wizzLists\.push\(\(__wizzChanged\) => \{ if \(__wizzChanged\.fruits\) __wizzUpdateList_2\(fruits\); \}\);/);
 });
 
 // Milestone 25 step 1: children of each items are adopted per row.
@@ -246,29 +247,29 @@ test('adopts each-item children after the walk, keyed by position, owned by the 
   // The child's hydratable module is imported although the tag only appears in a list.
   assert.match(source, /^import \* as __wizzHydrate_Row from "\.\/Row\.hydrate\.js";$/m);
   assert.match(source, /const __wizzPendingAdoptions = \[\];/);
-  assert.match(source, /function __wizzHydrateListItem_1\(todo, __wizzParent, __wizzIndex, __wizzOrdinal\) \{/);
+  assert.match(source, /function __wizzHydrateListItem_2\(todo, __wizzParent, __wizzIndex, __wizzOrdinal_2\) \{/);
   // A component position is only checked for an element: tag checks are the child's own.
-  assert.match(source, /if \(!__wizzNode_1_0_1 \|\| __wizzNode_1_0_1\.nodeType !== 1\) \{/);
-  assert.match(source, /__wizzPendingAdoptions\.push\(\(\) => \{\n\s+__wizzChild_1 = __wizzHydrate_Row\.hydrateRoot\(__wizzNode_1_0_1, \{ "todo": todo \}, __wizzReadSlice\(__wizzState, "1:" \+ __wizzOrdinal\), __wizzHeadOwner \+ "\/" \+ "1:" \+ __wizzOrdinal\);\n\s+__wizzDrop\.push\(\(\) => __wizzChild_1\.destroy\(\)\);/);
-  assert.match(source, /__wizzHydrateListItem_1\(todo, __wizzParent, __wizzIndex, __wizzIndex - __wizzStart\)/);
+  assert.match(source, /if \(!__wizzNode_7 \|\| __wizzNode_7\.nodeType !== 1\) \{/);
+  assert.match(source, /__wizzPendingAdoptions\.push\(\(\) => \{\n\s+__wizzChild_1 = __wizzHydrate_Row\.hydrateRoot\(__wizzNode_7, \{ "todo": todo \}, __wizzReadSlice\(__wizzState, "1:" \+ __wizzOrdinal_2\), __wizzHeadOwner \+ "\/" \+ "1:" \+ __wizzOrdinal_2\);\n\s+__wizzDrop\.push\(\(\) => __wizzChild_1\.destroy\(\)\);/);
+  assert.match(source, /__wizzHydrateListItem_2\(todo, __wizzParent, __wizzIndex, __wizzIndex - __wizzStart\)/);
   // Adoption runs once, after the walk and before the head-run leftover check.
   const adoptIndex = source.indexOf('if (__wizzProblems.length === 0) for (const __wizzAdopt of __wizzPendingAdoptions) __wizzAdopt();');
   const leftoverIndex = source.indexOf('delivered head nodes were never claimed');
   const fallbackIndex = source.indexOf("console.warn('[wizz] hydration mismatch: '");
   assert.ok(adoptIndex !== -1 && adoptIndex < leftoverIndex && leftoverIndex < fallbackIndex);
   // Fresh rows after hydration mount through the deferred-mount path.
-  assert.match(source, /function __wizzCreateFreshItem_1\(todo, __wizzMounts\) \{/);
+  assert.match(source, /function __wizzCreateItem_2\(todo, __wizzMounts\) \{/);
   assert.match(source, /for \(const __wizzMount of __wizzPendingMounts\) __wizzMount\(\);/);
   // Removal tolerates an adopted child that leaves its root in place.
-  assert.match(source, /if \(__wizzRecord\.node\.parentNode === __wizzAnchor_1\.parentNode\) __wizzAnchor_1\.parentNode\.removeChild\(__wizzRecord\.node\);/);
+  assert.match(source, /if \(__wizzRecord\.node\.parentNode === __wizzAnchor_2\.parentNode\) __wizzAnchor_2\.parentNode\.removeChild\(__wizzRecord\.node\);/);
 });
 
 test('a component item root is verified as an element and not walked into', () => {
   const source = generateHydratable(rowListSource('<Row todo={todo} />'), rowGate);
-  assert.match(source, /if \(!__wizzNode_1_root \|\| __wizzNode_1_root\.nodeType !== 1\) \{/);
-  assert.doesNotMatch(source, /__wizzStripComments\(__wizzNode_1_root\)/, 'the child strips its own markers');
-  assert.match(source, /hydrateRoot\(__wizzNode_1_root, /);
-  assert.match(source, /__wizzRecord\.node = __wizzFresh_1_0\.previousSibling;/);
+  assert.match(source, /if \(!__wizzNode_4 \|\| __wizzNode_4\.nodeType !== 1\) \{/);
+  assert.doesNotMatch(source, /__wizzStripComments\(__wizzNode_4\)/, 'the child strips its own markers');
+  assert.match(source, /hydrateRoot\(__wizzNode_4, /);
+  assert.match(source, /__wizzRecord\.node = __wizzNode_3\.previousSibling;/);
 });
 
 test('lists without components emit no adoption queue or ordinal', () => {
@@ -676,7 +677,7 @@ test('emits list locals with the reserved prefix so author names cannot collide'
   const source = generateComponent(assignNodeIds(analyzeDependencies(parseComponent(
     '<script>let items = [{ id: 1 }];</script><ul>{#each items as row (row.id)}<li>{row.id}</li>{/each}</ul>'
   ))), { hydratable: true });
-  const lists = source.slice(source.indexOf('function __wizzHydrateListItem_1'), source.indexOf('function update('));
+  const lists = source.slice(source.indexOf('function __wizzHydrateListItem_2'), source.indexOf('function update('));
 
   assert.match(lists, /const __wizzItems = items;/);
   assert.doesNotMatch(lists, /\bconst items\b|\bparentRef\b|\bnextRecords\b|\bseenKeys\b|\bstartIndex\b/);
@@ -941,8 +942,10 @@ test('head verification rejects stringified "undefined" and "false" from older s
 
 test('hydratable list items write boolean attributes through the helper', () => {
   const source = generateHydratable("<script>let rows = [{ id: 1, done: false }];</script><ul>{#each rows as row (row.id)}<li hidden={row.done}>{row.id}</li>{/each}</ul>");
-  const fresh = source.slice(source.indexOf('function __wizzCreateFreshItem_1'), source.indexOf('function __wizzHydrateUpdateList_1'));
-  assert.match(fresh, /__wizzAttr\(__wizzFresh_1_0, "hidden", row\.done, 1\);/);
+  const fresh = source.slice(source.indexOf('function __wizzCreateItem_2'), source.indexOf('function __wizzUpdateList_2'));
+  assert.match(fresh, /__wizzAttr\(__wizzNode_3, "hidden", row\.done, 1\);/);
+  const adopted = source.slice(source.indexOf('function __wizzHydrateListItem_2'), source.indexOf('function __wizzHydrateList_2'));
+  assert.match(adopted, /__wizzAttr\(__wizzNode_5, "hidden", row\.done, 1\);/);
   assert.doesNotMatch(source, /setAttribute\("hidden", String/);
   assert.equal((source.match(/function __wizzAttr\(/g) || []).length, 1);
 });
@@ -1045,22 +1048,24 @@ test('each items with listeners queue them per record and rebind the item on upd
   );
   const walk = hydrateCreateOf(source);
 
-  // Adopted item: the listener is queued only after the whole item verified,
-  // carrying the record's own drop list.
-  const adoptItem = walk.slice(walk.indexOf('function __wizzHydrateListItem_1('), walk.indexOf('function __wizzCreateFreshItem_1('));
-  assert.match(adoptItem, /const __wizzDrop = \[\];\n\s+__wizzPendingListeners\.push\(\[__wizzNode_1_0_1, "click", \(\) => pick\(row\.id\), __wizzDrop\]\);\n\s+return \{/);
-  assert.ok(adoptItem.lastIndexOf('return null;') < adoptItem.indexOf('const __wizzDrop = [];'), 'no listener is queued before the last verification');
+  // Adopted item: the listener carries the record's own drop list and waits
+  // in the pending queue, which is attached only after the whole walk passed,
+  // so a later verification failure in the item never leaves it behind.
+  const adoptItem = walk.slice(walk.indexOf('function __wizzHydrateListItem_2('), walk.indexOf('function __wizzHydrateList_2('));
+  assert.match(adoptItem, /__wizzPendingListeners\.push\(\[__wizzNode_8, "click", \(\) => pick\(row\.id\), __wizzDrop\]\);/);
+  assert.ok(adoptItem.indexOf('const __wizzDrop = [];') < adoptItem.indexOf('__wizzPendingListeners.push'));
+  assert.ok(walk.indexOf("console.warn('[wizz] hydration mismatch: '") < walk.indexOf('__wizzPendingListeners.forEach'), 'pending listeners attach only after the mismatch check');
   assert.match(adoptItem, /drop: __wizzDrop,\n\s+update\(__wizzItem\) \{\n\s+row = __wizzItem;/);
 
   // Fresh item (created after hydration): attached immediately.
-  const freshItem = walk.slice(walk.indexOf('function __wizzCreateFreshItem_1('), walk.indexOf('function __wizzHydrateUpdateList_1('));
-  assert.match(freshItem, /__wizzDrop\.push\(__wizzOn\(__wizzFresh_1_1, "click", \(\) => pick\(row\.id\)\)\);/);
+  const freshItem = walk.slice(walk.indexOf('function __wizzCreateItem_2('), walk.indexOf('function __wizzUpdateList_2('));
+  assert.match(freshItem, /__wizzDrop\.push\(__wizzOn\(__wizzNode_4, "click", \(\) => pick\(row\.id\)\)\);/);
   assert.doesNotMatch(freshItem, /setAttribute\("on:/);
   assert.match(freshItem, /drop: __wizzDrop,\n\s+update\(__wizzItem\) \{\n\s+row = __wizzItem;/);
 
   // Removal and scope teardown both release record listeners.
-  assert.match(walk, /if \(!__wizzNext\.has\(__wizzKey\)\) \{ __wizzAnchor_1\.parentNode\.removeChild\(__wizzRecord\.node\); for \(const __wizzDropItem of __wizzRecord\.drop\) __wizzDropItem\(\); \}/);
-  assert.match(walk, /__wizzDrop\.push\(\(__wizzDetach\) => \{\n\s+__wizzRecords_1\.forEach\(\(__wizzRecord\) => \{\n\s+for \(const __wizzDropItem of __wizzRecord\.drop\) __wizzDropItem\(\);\n\s+\}\);\n\s+__wizzRecords_1\.clear\(\);\n\s+\}\);/);
+  assert.match(walk, /if \(!__wizzNext\.has\(__wizzKey\)\) \{ __wizzAnchor_2\.parentNode\.removeChild\(__wizzRecord\.node\); for \(const __wizzDropItem of __wizzRecord\.drop\) __wizzDropItem\(\); \}/);
+  assert.match(walk, /__wizzDrop\.push\(\(__wizzDetach\) => \{ __wizzRecords_2\.forEach\(\(__wizzRecord\) => \{ for \(const __wizzDropItem of __wizzRecord\.drop\) __wizzDropItem\(\); \}\); __wizzRecords_2\.clear\(\); \}\);/);
 });
 
 test('a list directly in a reactive branch registers in the branch scope and detaches with it', () => {
@@ -1068,9 +1073,9 @@ test('a list directly in a reactive branch registers in the branch scope and det
     '<script>let flag = true; let rows = [1];</script><ul>{#if flag}{#each rows as row}<li>{row}</li>{/each}{/if}</ul>'
   );
   const walk = hydrateCreateOf(source);
-  assert.match(walk, /__wizzIfScope_1\.lists\.push\(\(__wizzChanged\) => \{ if \(__wizzChanged\.rows\) __wizzHydrateUpdateList_1\(\); \}\);/);
-  assert.match(walk, /__wizzIfScope_1\.nodes\.push\(__wizzAnchor_1\);/);
-  assert.match(walk, /__wizzIfScope_1\.drop\.push\(\(__wizzDetach\) => \{\n\s+__wizzRecords_1\.forEach\(\(__wizzRecord\) => \{\n\s+if \(__wizzDetach\) __wizzParent\.removeChild\(__wizzRecord\.node\);/);
+  assert.match(walk, /__wizzIfScope_1\.lists\.push\(\(__wizzChanged\) => \{ if \(__wizzChanged\.rows\) __wizzUpdateList_2\(rows\); \}\);/);
+  assert.match(walk, /__wizzIfScope_1\.nodes\.push\(__wizzAnchor_2\);/);
+  assert.match(walk, /__wizzIfScope_1\.drop\.push\(\(__wizzDetach\) => \{ __wizzRecords_2\.forEach\(\(__wizzRecord\) => \{ if \(__wizzDetach\) __wizzRoot\.removeChild\(__wizzRecord\.node\); \}\);/);
   assert.doesNotMatch(walk, /\b__wizzLists\.push\(\(__wizzChanged\) => \{ if \(__wizzChanged\.rows\)/, 'the list is not registered component-wide');
 });
 
@@ -1122,4 +1127,40 @@ test('adopts a reactive block from shim markup, then swaps and releases its list
   component.destroy();
   assert.equal(rebuilt.listeners.click, undefined);
   assert.deepEqual(target.childNodes, []);
+});
+
+// Milestone 25 step 2: blocks nested inside each items. Behavior is
+// exercised end to end in test/hydration.test.js; these pin the emission.
+test('an if block inside an item is adopted into a local scope with makers inside the item', () => {
+  const source = generateHydratable('<script>let rows = [{ id: 1, on: true }];</script><ul>{#each rows as row (row.id)}<li>{#if row.on}<b>{row.id}</b>{:else}<i>off</i>{/if}</li>{/each}</ul>');
+  const walk = hydrateCreateOf(source);
+  const adoptItem = walk.slice(walk.indexOf('function __wizzHydrateListItem_2('), walk.indexOf('function __wizzHydrateList_2('));
+  // The makers close over the adopted item's variable.
+  assert.match(adoptItem, /function __wizzItemIfMake_(\d+)_1\(__wizzParent, __wizzAnchor\) \{/);
+  assert.match(adoptItem, /const __wizzItemIfScope_(\d+) = \{ lists: \[\], drop: \[\], mounts: \[\], nodes: \[\] \};\n\s+let __wizzItemIfKey_\1 = 0;\n\s+if \(row\.on\) \{\n\s+__wizzItemIfKey_\1 = 1;/);
+  // The delivered branch's nodes and updates belong to the adopted scope.
+  assert.match(adoptItem, /__wizzItemIfScope_\d+\.nodes\.push\(__wizzNode_\d+\);/);
+  assert.match(adoptItem, /__wizzItemIfScope_\d+\.lists\.push\(\(\) => \{\n\s+__wizzNode_\d+\.nodeValue = String\(row\.id\);/);
+  // The anchor is created after the adopted run; the block owns the scope.
+  assert.match(adoptItem, /__wizzNode_\d+\.insertBefore\(__wizzItemIfAnchor_\d+, __wizzNode_\d+\.childNodes\[__wizzCursor_\d+\] \|\| null\);/);
+  assert.match(adoptItem, /__wizzIfBlock\(__wizzNode_\d+, __wizzItemIfAnchor_\d+, \(\) => \(row\.on\), \[__wizzItemIfMake_\d+_0, __wizzItemIfMake_\d+_1\], __wizzItemIfKey_\d+, __wizzItemIfScope_\d+\);/);
+  assert.match(adoptItem, /row = __wizzItem;\n\s+__wizzItemIf_\d+\.sync\(null, true, null\);/);
+  // Positions inside the item are counted, then checked in full.
+  assert.match(adoptItem, /if \(__wizzCursor_\d+ !== __wizzNode_\d+\.childNodes\.length\) \{/);
+  // Item blocks never use the component-level scopes.
+  assert.doesNotMatch(walk, /__wizzIfScope_\d|__wizzIfMake_\d/);
+});
+
+test('a list inside an item is adopted by machinery emitted inside the item, with composed ordinals', () => {
+  const source = generateHydratable(rowListSource('<li>{#each todo.parts as part (part.id)}<Row todo={part} />{/each}</li>'), rowGate);
+  const walk = hydrateCreateOf(source);
+  const outer = walk.slice(walk.indexOf('function __wizzHydrateListItem_2('));
+  assert.match(outer, /^function __wizzHydrateListItem_2\(todo, __wizzParent, __wizzIndex, __wizzOrdinal_2\) \{/);
+  // The inner list's records, functions, and adoption live inside the outer item.
+  const inner = outer.slice(0, outer.indexOf('function __wizzHydrateList_2('));
+  assert.match(inner, /let __wizzAnchor_(\d+) = null;\n\s+const __wizzRecords_\1 = new Map\(\);/);
+  assert.match(inner, /function __wizzHydrateListItem_(\d+)\(part, __wizzParent, __wizzIndex, __wizzOrdinal_\1\) \{/);
+  assert.match(inner, /__wizzReadSlice\(__wizzState, "1:" \+ __wizzOrdinal_2 \+ ":" \+ __wizzOrdinal_\d+\)/);
+  assert.match(inner, /__wizzCursor_\d+ \+= __wizzHydrateList_\d+\(__wizzNode_\d+, __wizzCursor_\d+\);\n\s+if \(__wizzProblems\.length > 0\) return null;/);
+  assert.match(inner, /todo = __wizzItem;\n\s+__wizzUpdateList_\d+\(todo\.parts\);/);
 });

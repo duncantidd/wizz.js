@@ -264,7 +264,7 @@ test('compileServer rejects the non-server-renderable surface with located error
   const { source: ifSource } = compileServer('<main>{#if ready}<p>yes</p>{/if}</main>');
   assert.match(ifSource, /if \(ready\)/);
   const { source: eachSource } = compileServer('<main>{#each items as item}<p></p>{/each}</main>');
-  assert.match(eachSource, /for \(const item of items\)/);
+  assert.match(eachSource, /const __wizzItems_1 = items;\n\s+for \(const item of __wizzItems_1\)/);
 
   // Component tags stay ineligible until the caller vouches for a child
   // server build through the componentServerRenderable option.

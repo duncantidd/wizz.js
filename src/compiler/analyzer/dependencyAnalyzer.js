@@ -94,7 +94,9 @@ function analyzeDependencies(astPayload) {
     }
 
     if (node.type === 'EachBlock') {
-      node.dependencies = reactiveVars.has(node.collection) ? [node.collection] : [];
+      // A member path (`store.items`) depends on its root identifier.
+      const root = node.collection.split('.')[0];
+      node.dependencies = reactiveVars.has(root) ? [root] : [];
     }
 
     if (node.type === 'IfBlock') {

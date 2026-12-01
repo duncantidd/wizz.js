@@ -301,8 +301,12 @@ function parseTemplate(tokens) {
           break;
         }
         if (directive.startsWith('#each ')) {
-          const match = directive.match(/^#each\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+\(\2\.([A-Za-z_$][A-Za-z0-9_$]*)\))?$/);
-          if (!match) throw compilerDiagnostic(CODES.parser.eachBlockSyntax, 'Each blocks require `collection as item` or `collection as item (item.key)` syntax.');
+          // The collection is an identifier or a dotted member path
+          // (`row.cells`), so a nested list can read a field of the enclosing
+          // item. `__proto__` is refused as a path segment: reading it walks
+          // the prototype chain, never author data.
+          const match = directive.match(/^#each\s+([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+\(\2\.([A-Za-z_$][A-Za-z0-9_$]*)\))?$/);
+          if (!match || match[1].split('.').includes('__proto__')) throw compilerDiagnostic(CODES.parser.eachBlockSyntax, 'Each blocks require `collection as item` or `collection as item (item.key)` syntax.');
           const [, collection, item, key] = match;
           const block = { type: 'EachBlock', collection, item, key: key ?? null, children: [], loc: token.loc };
           currentParent.children.push(block);
