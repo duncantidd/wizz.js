@@ -10,7 +10,9 @@ const {
   analyzeBlocks,
   eachHasListeners,
   eachHasComponents,
+  eachHasBlocks,
   itemSliceKeySource,
+  composeOrdinalSource,
   isReactiveIf,
   makerName,
   ifRecheckSource
@@ -403,4 +405,54 @@ test('the emitted helpers reference nothing outside their own source', () => {
   }
   // __wizzIfBlock's only free name is the scope dropper emitted beside it.
   assert.match(__wizzIfBlock.toString(), /__wizzDropScope\(previous, parent\)/);
+});
+
+// Milestone 25 step 2: blocks nested inside each items.
+const firstEach = (source) => analyze(source).children.find((node) => node.type === 'Element').children[0];
+
+test('each body scans reach into nested branches and nested lists', () => {
+  const body = (inner) => firstEach(`<script>
+import Row from "./Row.wizz";
+let xs = [];
+function go() {}
+</script><ul>{#each xs as x}<li>${inner}</li>{/each}</ul>`);
+  // Both branches of a nested if, including the one after {:else}.
+  assert.equal(eachHasListeners(body('{#if x}<b>a</b>{:else}<i on:click={go}>b</i>{/if}')), true);
+  assert.equal(eachHasComponents(body('{#if x}<b>a</b>{:else}<Row />{/if}')), true);
+  // An inner list's body.
+  assert.equal(eachHasListeners(body('{#each x.ys as y}<b on:click={go}>{y}</b>{/each}')), true);
+  assert.equal(eachHasComponents(body('{#each x.ys as y}<Row y={y} />{/each}')), true);
+  assert.equal(eachHasComponents(body('{#if x}<b>a</b>{/if}{#each x.ys as y}<b>{y}</b>{/each}')), false);
+});
+
+test('eachHasBlocks reports an if or each block at any depth of the body', () => {
+  const body = (inner) => firstEach(`<script>let xs = [];</script><ul>{#each xs as x}<li>${inner}</li>{/each}</ul>`);
+  assert.equal(eachHasBlocks(body('{x}')), false);
+  assert.equal(eachHasBlocks(body('{#if x}a{/if}')), true);
+  assert.equal(eachHasBlocks(body('<p><span>{#each x.ys as y}<b>{y}</b>{/each}</span></p>')), true);
+});
+
+test('if blocks inside items are never numbered, but still need the helpers and the drop list', () => {
+  const result = analyzeBlocks(analyze('<script>let xs = []; let open = true;</script><main>{#if open}<p>a</p>{/if}<ul>{#each xs as x}<li>{#if open}<b>{x}</b>{/if}</li>{/each}</ul></main>'));
+  // Only the component-level block gets an id: item blocks own local makers.
+  assert.equal(result.ifIds.size, 1);
+  assert.equal(result.needsIfHelpers, true);
+  assert.equal(result.needsDrop, true);
+  const itemOnly = analyzeBlocks(analyze('<script>let xs = [];</script><ul>{#each xs as x}<li>{#if x}<b>a</b>{/if}</li>{/each}</ul>'));
+  assert.deepEqual([itemOnly.ifIds.size, itemOnly.needsIfHelpers, itemOnly.needsDrop], [0, true, true]);
+  const nestedList = analyzeBlocks(analyze('<script>let xs = [];</script><ul>{#each xs as x}<li>{#each x.ys as y}<b>{y}</b>{/each}</li>{/each}</ul>'));
+  assert.deepEqual([nestedList.needsIfHelpers, nestedList.needsDrop], [false, true]);
+  const plain = analyzeBlocks(analyze('<script>let xs = [];</script><ul>{#each xs as x}<li>{x}</li>{/each}</ul>'));
+  assert.deepEqual([plain.needsIfHelpers, plain.needsDrop], [false, false]);
+});
+
+test('nested ordinals compose into digit-and-colon keys', () => {
+  assert.equal(composeOrdinalSource(null, '__wizzOrdinal_2'), '__wizzOrdinal_2');
+  const composed = composeOrdinalSource(composeOrdinalSource(null, 'a'), 'b');
+  assert.equal(composed, 'a + ":" + b');
+  const key = new Function('a', 'b', `return ${itemSliceKeySource({ componentId: 3 }, composed)};`);
+  assert.equal(key(0, 2), '3:0:2');
+  // Keys only ever hold digits and colons, so they can never name a
+  // prototype property of the slices object.
+  assert.match(key(10, 0), /^\d+(:\d+)+$/);
 });

@@ -1,8 +1,9 @@
 // src/compiler/generator/hydrationGenerator.js
 const { CodeBuilder } = require('./codeBuilder');
 const { CODES, compilerDiagnostic } = require('../diagnostics.js');
-const { buildComponentPropsSource, eventListenerParts, itemComponentParts, itemComponentMountLines, removeRecordSource } = require('./domGenerator');
-const { analyzeBlocks, eachHasListeners, eachHasComponents, itemSliceKeySource, isEventAttribute, isReactiveIf, makerName, ifRecheckSource } = require('./blockScopes');
+const { buildComponentPropsSource, eventListenerParts } = require('./templateParts');
+const { createListEmitter, collectionRoot, listDropSource, itemComponentParts } = require('./listScopes');
+const { analyzeBlocks, eachHasComponents, itemSliceKeySource, composeOrdinalSource, isEventAttribute, isReactiveIf, makerName, ifRecheckSource } = require('./blockScopes');
 const { attributeWriteSource, attributeValueSource, isBooleanAttribute } = require('./attributePolicy');
 
 /**
@@ -70,7 +71,6 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
   const builder = new CodeBuilder();
   let referenceCounter = 0;
   const nextReference = () => `__wizzNode_${++referenceCounter}`;
-  let listCounter = 0;
   const blocks = analyzeBlocks(templateAST);
   const handlerSources = options.handlerSources ?? new WeakMap();
   // Update-target variables captured by the branch being emitted; null
@@ -472,303 +472,249 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
     builder.add('  }');
   }
 
+  // Items the client adds after adoption are built by the shared list
+  // emitter (listScopes.js), exactly as create() builds them; ids share this
+  // walk's counter so nested names never collide.
+  const lists = createListEmitter({ importedComponents: importedNames, handlerSources, nextId: () => ++referenceCounter });
+  const isComponentTag = (node) => node.type === 'Element' && importedNames.has(node.name);
+
   function emitEachBlock(node, parentRef, cursorRef, sc, top) {
-    const listId = ++listCounter;
-    emitListMachinery(listId, node, sc, top);
+    const listId = ++referenceCounter;
+    const list = emitListMachinery(listId, node, null);
     builder.add('  if (__wizzProblems.length === 0) {');
     builder.add(`    ${cursorRef} += __wizzHydrateList_${listId}(${parentRef}, ${cursorRef});`);
+    builder.add(`    ${listsOf(sc)}.push((__wizzChanged) => { if (__wizzChanged.${collectionRoot(node)}) ${list.updateName}(${node.collection}); });`);
+    if (top) builder.add(`    ${sc}.nodes.push(__wizzAnchor_${listId});`);
+    const drop = listDropSource(list.recordsName, parentRef, list.shape, top);
+    if (drop) builder.add(`    ${dropOf(sc)}.push(${drop});`);
     builder.add('  }');
   }
 
   /**
-   * Emits the per-list adoption machinery for one EachBlock, mirroring the
-   * browser target's list implementation: item roots are verified and adopted
-   * positionally, the records map is rebuilt with key-aware update closures,
-   * and the list anchor (an empty text node that cannot survive HTML
-   * serialization) is created after the adopted run. Fresh items created by
-   * later client updates reuse the same record shape the browser target
-   * builds, so updateList semantics match exactly.
-   *
-   * Items with `on:` directives carry a per-record `drop` array, as in the
-   * browser target. An adopted item's listeners wait in the pending queue
-   * until the whole walk passes; a fresh item attaches them immediately.
+   * Emits the per-list adoption machinery for one EachBlock: the create and
+   * update functions for later items (from the shared emitter), the item
+   * adoption function, and the list adoption function. Item roots are
+   * verified and adopted positionally, the records map is rebuilt with the
+   * same record shape create() builds, and the list anchor (an empty text
+   * node that cannot survive HTML serialization) is created after the
+   * adopted run. Lists nested in items emit this inside the outer item's
+   * adoption function, so every row owns its own inner list.
+   * @param {number} listId - The list's id.
+   * @param {Object} node - The EachBlock.
+   * @param {string|null} outerOrdinal - Source of the enclosing item's
+   *   position (null for a list outside any item).
    */
-  function emitListMachinery(listId, node, sc, top) {
-    const itemVar = node.item;
-    const recordsRef = `__wizzRecords_${listId}`;
+  function emitListMachinery(listId, node, outerOrdinal) {
     const anchorRef = `__wizzAnchor_${listId}`;
-    const contentNodes = node.children.filter((child) => child.type !== 'Text' || child.value.trim() !== '');
-    const itemRoot = contentNodes[0];
+    builder.indent();
+    builder.add(`let ${anchorRef} = null;`);
+    const list = lists.emitListFunctions(builder, node, { id: listId, parentSource: `${anchorRef}.parentNode`, anchorSource: anchorRef });
+    emitItemAdoption(listId, node, list.shape, outerOrdinal);
+
+    const itemVar = node.item;
     const keylessIndex = `__wizzIndex_${listId}`;
-    const hasListeners = eachHasListeners(node);
-    // Items with child components own them through the record's `drop`
-    // array, exactly as listeners are owned (see blockScopes.js).
-    const hasComponents = eachHasComponents(node);
-    const ownsScope = hasListeners || hasComponents;
-    const isComponent = (listNode) => listNode.type === 'Element' && importedNames.has(listNode.name);
-    // Handlers and child mounts close over the item parameter, so update()
-    // rebinds it.
-    const updateHead = ownsScope ? 'update(__wizzItem) {' : `update(${itemVar}) {`;
-    const dropRecordSource = 'for (const __wizzDropItem of __wizzRecord.drop) __wizzDropItem();';
+    builder.add(`function __wizzHydrateList_${listId}(__wizzParent, __wizzStart) {`).indent()
+      .add(`const __wizzItems = ${node.collection};`)
+      .add('let __wizzIndex = __wizzStart;')
+      .add(`__wizzItems.forEach((${itemVar}${node.key ? '' : `, ${keylessIndex}`}) => {`).indent()
+      .add('if (__wizzProblems.length > 0) return;')
+      .add(node.key ? `const __wizzKey = ${itemVar}.${node.key};` : `const __wizzKey = ${keylessIndex};`)
+      .add(`if (${list.recordsName}.has(__wizzKey)) __wizzProblems.push('Each block keys must be unique.');`)
+      // The ordinal (the item's position in the delivered run) keys its
+      // children's state slices the way the server keyed them.
+      .add(`const __wizzRecord = __wizzHydrateListItem_${listId}(${itemVar}, __wizzParent, __wizzIndex${list.shape.hasComponents ? ', __wizzIndex - __wizzStart' : ''});`)
+      .add('if (__wizzRecord) {').indent()
+      .add(`${list.recordsName}.set(__wizzKey, __wizzRecord);`)
+      .add('__wizzIndex += 1;')
+      .dedent().add('}')
+      .dedent().add('});')
+      // The anchor must exist for future positional updates but cannot
+      // survive HTML serialization, so hydration creates it after the run.
+      .add(`${anchorRef} = document.createTextNode('');`)
+      .add(`__wizzParent.insertBefore(${anchorRef}, __wizzParent.childNodes[__wizzIndex] || null);`)
+      // The created anchor occupies a real child position of the parent (and
+      // shifts any following siblings), so the consumed count includes it.
+      .add('return __wizzIndex - __wizzStart + 1;')
+      .dedent().add('}');
+    builder.dedent();
+    return list;
+  }
 
-    const itemVars = new Map();
-    // Component tags of the item in template order, with their emitted parts.
-    const itemComponents = new Map();
-
-    builder.add(`  const ${recordsRef} = new Map();`);
-    builder.add(`  let ${anchorRef} = null;`);
-
-    // Per-item verification: the item variable is in scope, so expression
-    // text is re-evaluated per item exactly as the server rendered it.
-    // Author expressions run in this scope, so its parameters and the list
-    // functions' locals below carry the reserved `__wizz` prefix. The
-    // ordinal (the item's position) keys its children's state slices the way
-    // the server keyed them.
-    builder.add(`  function __wizzHydrateListItem_${listId}(${itemVar}, __wizzParent, __wizzIndex${hasComponents ? ', __wizzOrdinal' : ''}) {`).indent();
-    const rootVar = `__wizzNode_${listId}_root`;
-    builder.add(`    const ${rootVar} = __wizzParent.childNodes[__wizzIndex];`);
+  /**
+   * Emits `__wizzHydrateListItem_<id>(item, parent, index[, ordinal])`, which
+   * adopts one delivered item and returns its record, or pushes a problem and
+   * returns null. The walk mirrors listScopes' create walk node for node:
+   * `scope.updates` collects the record's (or a branch's) update statements,
+   * `scope.drop` and `scope.nodes` name the owning scope's disposers and
+   * top-level nodes, and `scope.ordinal` is the item's composed position.
+   */
+  function emitItemAdoption(listId, node, shape, outerOrdinal) {
+    const itemRoot = shape.itemRoot;
+    const ordinalParam = shape.hasComponents ? `__wizzOrdinal_${listId}` : null;
+    const scope = {
+      updates: [],
+      drop: '__wizzDrop',
+      nodes: null,
+      ordinal: ordinalParam ? composeOrdinalSource(outerOrdinal, ordinalParam) : null
+    };
+    // Author expressions run in this scope, so its parameters and locals
+    // carry the reserved `__wizz` prefix.
+    builder.add(`function __wizzHydrateListItem_${listId}(${node.item}, __wizzParent, __wizzIndex${ordinalParam ? `, ${ordinalParam}` : ''}) {`).indent();
+    const rootRef = `__wizzNode_${++referenceCounter}`;
+    builder.add(`const ${rootRef} = __wizzParent.childNodes[__wizzIndex];`);
     // A component's rendered root occupies the item's position; its tag is
     // the child's own first check, as for a component tag anywhere else.
-    builder.add(isComponent(itemRoot)
-      ? `    if (!${rootVar} || ${rootVar}.nodeType !== 1) {`
-      : `    if (!${rootVar} || ${rootVar}.nodeType !== 1 || __wizzNodeTag(${rootVar}) !== '${itemRoot.name.toLowerCase()}') {`).indent();
-    builder.add(`      __wizzProblems.push('expected <${itemRoot.name}> at index ' + __wizzIndex + ' of <' + __wizzNodeTag(__wizzParent) + '>, found ' + __wizzDescribe(${rootVar}));`);
-    builder.add('      return null;');
-    builder.dedent().add('    }');
-    itemVars.set(itemRoot, rootVar);
-    if (isComponent(itemRoot)) itemComponents.set(itemRoot, itemComponentParts(itemRoot));
+    builder.add(isComponentTag(itemRoot)
+      ? `if (!${rootRef} || ${rootRef}.nodeType !== 1) {`
+      : `if (!${rootRef} || ${rootRef}.nodeType !== 1 || __wizzNodeTag(${rootRef}) !== '${itemRoot.name.toLowerCase()}') {`).indent()
+      .add(`__wizzProblems.push('expected <${itemRoot.name}> at index ' + __wizzIndex + ' of <' + __wizzNodeTag(__wizzParent) + '>, found ' + __wizzDescribe(${rootRef}));`)
+      .add('return null;')
+      .dedent().add('}');
+    if (shape.ownsScope) builder.add('const __wizzDrop = [];');
+    if (isComponentTag(itemRoot)) adoptItemComponent(itemRoot, rootRef, scope);
+    else adoptItemElement(itemRoot, rootRef, scope);
+    builder.add('return {').indent()
+      .add(`node: ${rootRef},`);
+    lists.emitRecordMembers(builder, node, shape, scope.updates);
+    builder.dedent().add('};')
+      .dedent().add('}');
+  }
 
-    const walkItemNode = (listNode, parentVar) => {
-      builder.add(`    __wizzStripComments(${parentVar});`);
-      (listNode.children || []).forEach((child, childIndex) => {
-        const childVar = `__wizzNode_${listId}_${childIndex}_${itemVars.size}`;
-        if (isComponent(child)) {
-          builder.add(`    const ${childVar} = ${parentVar}.childNodes[${childIndex}];`);
-          builder.add(`    if (!${childVar} || ${childVar}.nodeType !== 1) {`).indent();
-          builder.add(`      __wizzProblems.push('expected <${child.name}> at index ${childIndex} of <' + __wizzNodeTag(${parentVar}) + '>, found ' + __wizzDescribe(${childVar}));`);
-          builder.add('      return null;');
-          builder.dedent().add('    }');
-          itemVars.set(child, childVar);
-          itemComponents.set(child, itemComponentParts(child));
-          return;
-        }
-        if (child.type === 'Element') {
-          builder.add(`    const ${childVar} = ${parentVar}.childNodes[${childIndex}];`);
-          builder.add(`    if (!${childVar} || ${childVar}.nodeType !== 1 || __wizzNodeTag(${childVar}) !== '${child.name.toLowerCase()}') {`).indent();
-          builder.add(`      __wizzProblems.push('expected <${child.name}> at index ${childIndex} of <' + __wizzNodeTag(${parentVar}) + '>, found ' + __wizzDescribe(${childVar}));`);
-          builder.add('      return null;');
-          builder.dedent().add('    }');
-          itemVars.set(child, childVar);
-          walkItemNode(child, childVar);
-          return;
-        }
-        if (child.type === 'Text') {
-          builder.add(`    if (!${parentVar}.childNodes[${childIndex}] || ${parentVar}.childNodes[${childIndex}].nodeType !== 3 || ${parentVar}.childNodes[${childIndex}].nodeValue !== ${JSON.stringify(child.value)}) {`).indent();
-          builder.add(`      __wizzProblems.push('expected text at index ${childIndex} of <' + __wizzNodeTag(${parentVar}) + '>, found ' + __wizzDescribe(${parentVar}.childNodes[${childIndex}]));`);
-          builder.add('      return null;');
-          builder.dedent().add('    }');
-          return;
-        }
-        if (child.type === 'Expression') {
-          builder.add(`    if (!${parentVar}.childNodes[${childIndex}] || ${parentVar}.childNodes[${childIndex}].nodeType !== 3 || ${parentVar}.childNodes[${childIndex}].nodeValue !== String(${child.value})) {`).indent();
-          builder.add(`      __wizzProblems.push('expected expression text at index ${childIndex} of <' + __wizzNodeTag(${parentVar}) + '>, found ' + __wizzDescribe(${parentVar}.childNodes[${childIndex}]));`);
-          builder.add('      return null;');
-          builder.dedent().add('    }');
-          return;
-        }
-        // The renderable gate rejects every other node type inside each
-        // bodies before a hydratable module is generated.
-        throw compilerDiagnostic(CODES.generator.hydrationEachUnsupportedNode, `Hydration does not support ${child.type} nodes inside each blocks.`);
-      });
+  // A verified element inside an item: its writes join the scope's updates,
+  // its listeners wait in the pending queue (attached only once the whole
+  // walk passes), and its children are adopted against a cursor, because
+  // nested blocks make their positions dynamic.
+  function adoptItemElement(elementNode, ref, scope) {
+    for (const attribute of elementNode.attributes || []) {
+      if (attribute.dynamic) {
+        scope.updates.push(attributeWriteSource(ref, attribute.name, attribute.value, { bind: attribute.bind }));
+      } else if (isEventAttribute(attribute)) {
+        const { eventName, handler } = eventListenerParts(attribute, handlerSources);
+        builder.add(`__wizzPendingListeners.push([${ref}, ${JSON.stringify(eventName)}, ${handler}, ${scope.drop}]);`);
+      }
+    }
+    // Markers bracket blocks and split text runs; they are stripped first so
+    // the remaining childNodes align with the flattened template children.
+    builder.add(`__wizzStripComments(${ref});`);
+    const cursorRef = `__wizzCursor_${++referenceCounter}`;
+    builder.add(`let ${cursorRef} = 0;`);
+    (elementNode.children || []).forEach((child) => adoptItemChild(child, ref, cursorRef, scope, false));
+    builder.add(`if (${cursorRef} !== ${ref}.childNodes.length) {`).indent()
+      .add(`__wizzProblems.push('expected ' + ${cursorRef} + ' child nodes in <' + __wizzNodeTag(${ref}) + '>, found ' + ${ref}.childNodes.length);`)
+      .add('return null;')
+      .dedent().add('}');
+  }
+
+  // A component inside an item is adopted through its hydratable module once
+  // the whole walk passes, with the slice and head owner the server gave its
+  // row; a mismatch inside it remounts inside its own root.
+  function adoptItemComponent(componentNode, ref, scope) {
+    const parts = itemComponentParts(componentNode);
+    const keySource = itemSliceKeySource(componentNode, scope.ordinal);
+    builder.add(`let ${parts.childVar} = null;`)
+      .add('__wizzPendingAdoptions.push(() => {').indent()
+      .add(`${parts.childVar} = __wizzHydrate_${componentNode.name}.hydrateRoot(${ref}, ${parts.propsSource}, __wizzReadSlice(__wizzState, ${keySource}), __wizzHeadOwner + "/" + ${keySource});`)
+      .add(`${scope.drop}.push(() => ${parts.childVar}.destroy());`)
+      .dedent().add('});');
+    if (parts.setPropsSource) scope.updates.push(parts.setPropsSource);
+  }
+
+  function adoptItemChild(child, parentRef, cursorRef, scope, top) {
+    const found = (ref) => `' at index ' + ${cursorRef} + ' of <' + __wizzNodeTag(${parentRef}) + '>, found ' + __wizzDescribe(${ref})`;
+    if (child.type === 'Text' || child.type === 'Expression') {
+      const ref = `__wizzNode_${++referenceCounter}`;
+      // The delivered markup escaped expression output; the browser's parser
+      // decoded it again, so the comparison is against the raw runtime value.
+      const expected = child.type === 'Text' ? JSON.stringify(child.value) : `String(${child.value})`;
+      builder.add(`const ${ref} = ${parentRef}.childNodes[${cursorRef}];`)
+        .add(`if (!${ref} || ${ref}.nodeType !== 3 || ${ref}.nodeValue !== ${expected}) {`).indent()
+        .add(`__wizzProblems.push('expected ${child.type === 'Text' ? 'text' : 'expression text'}' + ${found(ref)});`)
+        .add('return null;')
+        .dedent().add('}');
+      if (child.type === 'Expression') scope.updates.push(`${ref}.nodeValue = String(${child.value});`);
+      if (top) builder.add(`${scope.nodes}.push(${ref});`);
+      builder.add(`${cursorRef} += 1;`);
+      return;
+    }
+    if (child.type === 'Element') {
+      const ref = `__wizzNode_${++referenceCounter}`;
+      const tagCheck = isComponentTag(child) ? '' : ` || __wizzNodeTag(${ref}) !== '${child.name.toLowerCase()}'`;
+      builder.add(`const ${ref} = ${parentRef}.childNodes[${cursorRef}];`)
+        .add(`if (!${ref} || ${ref}.nodeType !== 1${tagCheck}) {`).indent()
+        .add(`__wizzProblems.push('expected <${child.name}>' + ${found(ref)});`)
+        .add('return null;')
+        .dedent().add('}');
+      // An adopted child leaves its root in place on destroy, so a branch
+      // tracks every top-level root, component or not, for removal.
+      if (top) builder.add(`${scope.nodes}.push(${ref});`);
+      builder.add(`${cursorRef} += 1;`);
+      if (isComponentTag(child)) adoptItemComponent(child, ref, scope);
+      else adoptItemElement(child, ref, scope);
+      return;
+    }
+    if (child.type === 'IfBlock') {
+      adoptItemIf(child, parentRef, cursorRef, scope, top);
+      return;
+    }
+    if (child.type === 'EachBlock') {
+      adoptNestedList(child, parentRef, cursorRef, scope, top);
+      return;
+    }
+    // The parser produces no other node type inside an element.
+    throw compilerDiagnostic(CODES.generator.hydrationEachUnsupportedNode, `Hydration does not support ${child.type} nodes inside each blocks.`);
+  }
+
+  // An if block inside an item: the delivered branch (selected by the same
+  // test the server evaluated, with the same item) is adopted into a scope
+  // record that the block then owns as if one of its makers had built it.
+  // The makers are emitted here, inside the item, so a later change of
+  // branch closes over this item's variable.
+  function adoptItemIf(node, parentRef, cursorRef, scope, top) {
+    const id = ++referenceCounter;
+    const scopeName = `__wizzItemIfScope_${id}`;
+    const keyName = `__wizzItemIfKey_${id}`;
+    const anchorName = `__wizzItemIfAnchor_${id}`;
+    const blockName = `__wizzItemIf_${id}`;
+    const makers = lists.emitItemMakers(builder, node, id);
+    builder.add(`const ${scopeName} = { lists: [], drop: [], mounts: [], nodes: [] };`)
+      .add(`let ${keyName} = 0;`);
+    const adoptBranch = (children) => {
+      const branch = { updates: [], drop: `${scopeName}.drop`, nodes: `${scopeName}.nodes`, ordinal: scope.ordinal };
+      children.forEach((child) => adoptItemChild(child, parentRef, cursorRef, branch, true));
+      lists.emitScopeUpdater(builder, `${scopeName}.lists`, branch.updates);
     };
-    if (!isComponent(itemRoot)) walkItemNode(itemRoot, rootVar);
-
-    if (ownsScope) builder.add('    const __wizzDrop = [];');
-    if (hasListeners) {
-      // Queued only once the whole item verified, so a failed item never
-      // leaves a listener behind.
-      for (const [listNode, listVar] of itemVars) {
-        for (const attribute of listNode.attributes || []) {
-          if (!isEventAttribute(attribute)) continue;
-          const { eventName, handler } = eventListenerParts(attribute, handlerSources);
-          builder.add(`    __wizzPendingListeners.push([${listVar}, ${JSON.stringify(eventName)}, ${handler}, __wizzDrop]);`);
-        }
-      }
+    builder.add(`if (${node.test}) {`).indent()
+      .add(`${keyName} = 1;`);
+    adoptBranch(node.consequent || []);
+    builder.dedent();
+    if (node.alternate) {
+      builder.add('} else {').indent();
+      adoptBranch(node.alternate);
+      builder.dedent();
     }
-    // The item's children are adopted through their hydratable modules once
-    // the whole walk passes, each with the slice and head owner the server
-    // gave this row; a mismatch inside one remounts inside its own root.
-    for (const [componentNode, parts] of itemComponents) {
-      const keySource = itemSliceKeySource(componentNode, '__wizzOrdinal');
-      builder.add(`    let ${parts.childVar} = null;`);
-      builder.add('    __wizzPendingAdoptions.push(() => {').indent();
-      builder.add(`      ${parts.childVar} = __wizzHydrate_${componentNode.name}.hydrateRoot(${itemVars.get(componentNode)}, ${parts.propsSource}, __wizzReadSlice(__wizzState, ${keySource}), __wizzHeadOwner + "/" + ${keySource});`);
-      builder.add(`      __wizzDrop.push(() => ${parts.childVar}.destroy());`);
-      builder.dedent().add('    });');
-    }
+    builder.add('}');
+    // The anchor occupies a real child position after the adopted run, so
+    // the cursor moves past it.
+    builder.add(`const ${anchorName} = document.createTextNode('');`)
+      .add(`${parentRef}.insertBefore(${anchorName}, ${parentRef}.childNodes[${cursorRef}] || null);`)
+      .add(`${cursorRef} += 1;`);
+    if (top) builder.add(`${scope.nodes}.push(${anchorName});`);
+    builder.add(`const ${blockName} = __wizzIfBlock(${parentRef}, ${anchorName}, () => (${node.test}), ${makers}, ${keyName}, ${scopeName});`)
+      .add(`${scope.drop}.push(${blockName}.drop);`);
+    scope.updates.push(`${blockName}.sync(null, true, null);`);
+  }
 
-    builder.add('    return {').indent();
-    builder.add(`      node: ${rootVar},`);
-    if (ownsScope) builder.add('      drop: __wizzDrop,');
-    builder.add(`      ${updateHead}`).indent();
-    if (ownsScope) builder.add(`        ${itemVar} = __wizzItem;`);
-    emitItemUpdates(itemRoot);
-    builder.dedent().add('      }');
-    builder.dedent().add('    };');
-    builder.dedent().add('  }');
-
-    // Positional writes into an adopted (or freshly created) item root,
-    // matching the browser target's emitListUpdates exactly.
-    function emitItemUpdates(listNode) {
-      if (itemComponents.has(listNode)) {
-        const { setPropsSource } = itemComponents.get(listNode);
-        if (setPropsSource) builder.add(`        ${setPropsSource}`);
-        return;
-      }
-      const varName = itemVars.get(listNode);
-      if (listNode.type !== 'Element' || !varName) return;
-      for (const attribute of listNode.attributes || []) {
-        if (!attribute.dynamic) continue;
-        builder.add(`        ${attributeWriteSource(varName, attribute.name, attribute.value, { bind: attribute.bind })}`);
-      }
-      (listNode.children || []).forEach((child, childIndex) => {
-        if (child.type === 'Expression') builder.add(`        ${varName}.childNodes[${childIndex}].nodeValue = String(${child.value});`);
-        emitItemUpdates(child);
-      });
-    }
-
-    // Fresh item creation for items the client adds after hydration; the
-    // emission mirrors the browser target's createItem.
-    const freshVars = new Map();
-    builder.add(`  function __wizzCreateFreshItem_${listId}(${itemVar}${hasComponents ? ', __wizzMounts' : ''}) {`).indent();
-    if (ownsScope) builder.add('    const __wizzDrop = [];');
-    const buildFreshNode = (listNode, listParentName) => {
-      const varName = `__wizzFresh_${listId}_${freshVars.size}`;
-      freshVars.set(listNode, varName);
-      if (isComponent(listNode)) {
-        const parts = itemComponents.get(listNode);
-        builder.add(`    const ${varName} = document.createTextNode("");`);
-        builder.add(`    let ${parts.childVar} = null;`);
-        if (listParentName) builder.add(`    ${listParentName}.appendChild(${varName});`);
-        itemComponentMountLines(listNode, varName, parts, listNode === itemRoot).forEach((line) => builder.add(`    ${line}`));
-        return varName;
-      }
-      if (listNode.type === 'Element') {
-        builder.add(`    const ${varName} = document.createElement(${JSON.stringify(listNode.name)});`);
-        for (const attribute of listNode.attributes || []) {
-          if (attribute.dynamic) {
-            builder.add(`    ${attributeWriteSource(varName, attribute.name, attribute.value, { bind: attribute.bind })}`);
-          } else if (isEventAttribute(attribute)) {
-            const { eventName, handler } = eventListenerParts(attribute, handlerSources);
-            builder.add(`    __wizzDrop.push(__wizzOn(${varName}, ${JSON.stringify(eventName)}, ${handler}));`);
-          } else {
-            builder.add(attribute.value === null
-              ? `    ${varName}.setAttribute(${JSON.stringify(attribute.name)}, "");`
-              : `    ${varName}.setAttribute(${JSON.stringify(attribute.name)}, ${JSON.stringify(attribute.value)});`);
-          }
-        }
-      } else if (listNode.type === 'Text') {
-        builder.add(`    const ${varName} = document.createTextNode(${JSON.stringify(listNode.value)});`);
-      } else {
-        builder.add(`    const ${varName} = document.createTextNode(String(${listNode.value}));`);
-      }
-      if (listParentName) builder.add(`    ${listParentName}.appendChild(${varName});`);
-      (listNode.children || []).forEach((child) => buildFreshNode(child, varName));
-      return varName;
-    };
-    const freshRoot = buildFreshNode(itemRoot, null);
-    builder.add(hasComponents ? '    const __wizzRecord = {' : '    return {').indent();
-    builder.add(`      node: ${freshRoot},`);
-    if (ownsScope) builder.add('      drop: __wizzDrop,');
-    builder.add(`      ${updateHead}`).indent();
-    if (ownsScope) builder.add(`        ${itemVar} = __wizzItem;`);
-    const emitFreshUpdates = (listNode) => {
-      const varName = freshVars.get(listNode);
-      if (itemComponents.has(listNode)) {
-        const { setPropsSource } = itemComponents.get(listNode);
-        if (setPropsSource) builder.add(`        ${setPropsSource}`);
-        return;
-      }
-      if (listNode.type === 'Element') {
-        for (const attribute of listNode.attributes || []) {
-          if (!attribute.dynamic) continue;
-          builder.add(`        ${attributeWriteSource(varName, attribute.name, attribute.value, { bind: attribute.bind })}`);
-        }
-        (listNode.children || []).forEach((child, childIndex) => {
-          if (child.type === 'Expression') builder.add(`        ${varName}.childNodes[${childIndex}].nodeValue = String(${child.value});`);
-          emitFreshUpdates(child);
-        });
-      }
-    };
-    emitFreshUpdates(itemRoot);
-    builder.dedent().add('      }');
-    builder.dedent().add('    };');
-    if (hasComponents) builder.add('    return __wizzRecord;');
-    builder.dedent().add('  }');
-
-    builder.add(`  function __wizzHydrateUpdateList_${listId}() {`).indent();
-    builder.add(`    const __wizzItems = ${node.collection};`);
-    // Runs only after hydration, with the list attached: fresh children
-    // mount as soon as this pass has placed its records.
-    if (hasComponents) builder.add('    const __wizzPendingMounts = [];');
-    builder.add('    const __wizzNext = new Map();');
-    builder.add('    const __wizzSeen = new Set();');
-    builder.add(`    __wizzItems.forEach((${itemVar}${node.key ? '' : `, ${keylessIndex}`}) => {`).indent();
-    builder.add(node.key ? `      const __wizzKey = ${itemVar}.${node.key};` : `      const __wizzKey = ${keylessIndex};`);
-    builder.add('      if (__wizzSeen.has(__wizzKey)) throw new Error("Each block keys must be unique.");');
-    builder.add('      __wizzSeen.add(__wizzKey);');
-    builder.add(`      let __wizzRecord = ${recordsRef}.get(__wizzKey);`);
-    builder.add(`      if (__wizzRecord) __wizzRecord.update(${itemVar});`);
-    builder.add(`      else __wizzRecord = __wizzCreateFreshItem_${listId}(${itemVar}${hasComponents ? ', __wizzPendingMounts' : ''});`);
-    builder.add(`      ${anchorRef}.parentNode.insertBefore(__wizzRecord.node, ${anchorRef});`);
-    builder.add('      __wizzNext.set(__wizzKey, __wizzRecord);');
-    builder.dedent().add('    });');
-    const removeRecord = removeRecordSource(`${anchorRef}.parentNode`, ownsScope, hasComponents);
-    builder.add(`    ${recordsRef}.forEach((__wizzRecord, __wizzKey) => { if (!__wizzNext.has(__wizzKey)) ${ownsScope ? `{ ${removeRecord} }` : removeRecord} });`);
-    builder.add(`    ${recordsRef}.clear();`);
-    builder.add(`    __wizzNext.forEach((__wizzRecord, __wizzKey) => ${recordsRef}.set(__wizzKey, __wizzRecord));`);
-    if (hasComponents) builder.add('    for (const __wizzMount of __wizzPendingMounts) __wizzMount();');
-    builder.dedent().add('  }');
-
-    builder.add(`  function __wizzHydrateList_${listId}(__wizzParent, __wizzStart) {`).indent();
-    builder.add(`    const __wizzItems = ${node.collection};`);
-    builder.add('    let __wizzIndex = __wizzStart;');
-    builder.add(`    __wizzItems.forEach((${itemVar}${node.key ? '' : `, ${keylessIndex}`}) => {`).indent();
-    builder.add('      if (__wizzProblems.length > 0) return;');
-    builder.add(node.key ? `      const __wizzKey = ${itemVar}.${node.key};` : `      const __wizzKey = ${keylessIndex};`);
-    builder.add(`      if (${recordsRef}.has(__wizzKey)) __wizzProblems.push('Each block keys must be unique.');`);
-    builder.add(`      const __wizzRecord = __wizzHydrateListItem_${listId}(${itemVar}, __wizzParent, __wizzIndex${hasComponents ? ', __wizzIndex - __wizzStart' : ''});`);
-    builder.add('      if (__wizzRecord) {');
-    builder.add(`        ${recordsRef}.set(__wizzKey, __wizzRecord);`);
-    builder.add('        __wizzIndex += 1;');
-    builder.add('      }');
-    builder.dedent().add('    });');
-    // The anchor must exist for future positional updates but cannot survive
-    // HTML serialization, so hydration creates it after the adopted run.
-    builder.add(`    ${anchorRef} = document.createTextNode('');`);
-    builder.add(`    __wizzParent.insertBefore(${anchorRef}, __wizzParent.childNodes[__wizzIndex] || null);`);
-    builder.add(`    ${listsOf(sc)}.push((__wizzChanged) => { if (__wizzChanged.${node.collection}) __wizzHydrateUpdateList_${listId}(); });`);
-    if (top) builder.add(`    ${sc}.nodes.push(${anchorRef});`);
-    if (ownsScope || top) {
-      // The owning scope releases the live records: their listeners and
-      // children always, their nodes when the list sits directly in a
-      // replaced branch.
-      builder.add(`    ${dropOf(sc)}.push((__wizzDetach) => {`).indent();
-      builder.add(`      ${recordsRef}.forEach((__wizzRecord) => {`).indent();
-      if (ownsScope) builder.add(`        ${dropRecordSource}`);
-      if (top) {
-        builder.add(hasComponents
-          ? '        if (__wizzDetach && __wizzRecord.node.parentNode === __wizzParent) __wizzParent.removeChild(__wizzRecord.node);'
-          : '        if (__wizzDetach) __wizzParent.removeChild(__wizzRecord.node);');
-      }
-      builder.dedent().add('      });');
-      builder.add(`      ${recordsRef}.clear();`);
-      builder.dedent().add('    });');
-    }
-    // The created anchor occupies a real child position of the parent (and
-    // shifts any following siblings), so the consumed count includes it.
-    builder.add('    return __wizzIndex - __wizzStart + 1;');
-    builder.dedent().add('  }');
+  // A list inside an item: its machinery is emitted inside the item, so each
+  // row owns its records, and its rows are adopted from the cursor.
+  function adoptNestedList(node, parentRef, cursorRef, scope, top) {
+    const listId = ++referenceCounter;
+    const list = emitListMachinery(listId, node, scope.ordinal);
+    builder.add(`${cursorRef} += __wizzHydrateList_${listId}(${parentRef}, ${cursorRef});`)
+      .add('if (__wizzProblems.length > 0) return null;');
+    if (top) builder.add(`${scope.nodes}.push(__wizzAnchor_${listId});`);
+    const drop = listDropSource(list.recordsName, parentRef, list.shape, top);
+    if (drop) builder.add(`${scope.drop}.push(${drop});`);
+    scope.updates.push(`${list.updateName}(${node.collection});`);
   }
 
   function walkChildren(elementNode, parentRef, sc = null) {

@@ -2229,3 +2229,294 @@ for (const [mode, mount] of Object.entries(mountBothWays)) {
     });
   }
 }
+
+// Milestone 25 step 2: {#if} and {#each} blocks nested inside each items.
+// Every behavior runs on a fresh mount and on adopted server markup, so the
+// shared list emitter (create) and the item adoption walk cannot drift.
+const groupSource = (extraScript = '') => '<script>\n'
+  + 'let groups = [\n'
+  + '  { id: 1, name: "g1", open: true, tags: [{ id: 11, label: "a" }, { id: 12, label: "b" }] },\n'
+  + '  { id: 2, name: "g2", open: false, tags: [] }\n'
+  + '];\n'
+  + 'function toggle(id) { groups = groups.map((group) => (group.id === id ? { ...group, open: !group.open } : group)); }\n'
+  + 'function addTag(id) { groups = groups.map((group) => (group.id === id ? { ...group, tags: [...group.tags, { id: id * 100 + group.tags.length, label: "n" + group.tags.length }] } : group)); }\n'
+  + 'function dropGroup(id) { groups = groups.filter((group) => group.id !== id); }\n'
+  + 'function addGroup() { groups = [...groups, { id: 3, name: "g3", open: true, tags: [{ id: 31, label: "z" }] }]; }\n'
+  + 'function reverse() { groups = [...groups].reverse(); }\n'
+  + extraScript
+  + '</script>'
+  + '<main on:keydown={addGroup} on:keyup={reverse}><ul>{#each groups as group (group.id)}'
+  + '<li><b on:click={() => toggle(group.id)}>{group.name}</b>'
+  + '{#if group.open}<em>open</em><ol>{#each group.tags as tag (tag.id)}<i on:click={() => addTag(group.id)}>{tag.label}</i>{/each}</ol>{:else}<s>closed</s>{/if}'
+  + '<button on:click={() => dropGroup(group.id)}>x</button></li>'
+  + '{/each}</ul></main>';
+
+const groupOutline = (target) => outline(elementsNamed(target, 'ul')[0]);
+const openRow = (name, tags) => `li[b[${JSON.stringify(name)}] em["open"] ol[${[...tags.map((label) => `i[${JSON.stringify(label)}]`), '""'].join(' ')}] "" button["x"]]`;
+const closedRow = (name) => `li[b[${JSON.stringify(name)}] s["closed"] "" button["x"]]`;
+
+for (const [mode, mount] of Object.entries(mountBothWays)) {
+  test(`${mode}: nested blocks in rows switch branches, grow inner lists, and tear down`, async (t) => {
+    const { target, component, document } = await mount(t, groupSource());
+    const main = target.childNodes[0];
+    assert.equal(groupOutline(target), `ul[${openRow('g1', ['a', 'b'])} ${closedRow('g2')} ""]`);
+    // main 2, each row's b and button 2, each open tag 1.
+    assert.equal(liveListeners(document), 8);
+    const [rowOne, rowTwo] = elementsNamed(target, 'li');
+    const [tagA, tagB] = elementsNamed(target, 'i');
+
+    // An inner list grows through a listener inside it, which reads both
+    // the inner item and the outer one; keyed inner rows keep their nodes.
+    await fireEvent(tagA);
+    assert.equal(groupOutline(target), `ul[${openRow('g1', ['a', 'b', 'n2'])} ${closedRow('g2')} ""]`);
+    assert.deepEqual(elementsNamed(target, 'i').slice(0, 2), [tagA, tagB]);
+    assert.equal(liveListeners(document), 9);
+
+    // A branch opens on a row whose inner list is empty.
+    await fireEvent(elementsNamed(rowTwo, 'b')[0]);
+    assert.equal(groupOutline(target), `ul[${openRow('g1', ['a', 'b', 'n2'])} ${openRow('g2', [])} ""]`);
+    await fireEvent(elementsNamed(rowTwo, 'b')[0]);
+    assert.equal(groupOutline(target), `ul[${openRow('g1', ['a', 'b', 'n2'])} ${closedRow('g2')} ""]`);
+
+    // Closing a branch drops its inner list with every listener in it.
+    await fireEvent(elementsNamed(rowOne, 'b')[0]);
+    assert.equal(groupOutline(target), `ul[${closedRow('g1')} ${closedRow('g2')} ""]`);
+    assert.equal(tagA.listeners.click, undefined, 'the dropped inner rows released their listeners');
+    assert.equal(liveListeners(document), 6);
+
+    // Reopening rebuilds the branch from the row's current item.
+    await fireEvent(elementsNamed(rowOne, 'b')[0]);
+    assert.equal(groupOutline(target), `ul[${openRow('g1', ['a', 'b', 'n2'])} ${closedRow('g2')} ""]`);
+    assert.notEqual(elementsNamed(target, 'i')[0], tagA);
+    assert.equal(liveListeners(document), 9);
+
+    // Keyed outer rows move with their nested blocks intact.
+    await fireEvent(main, 'keyup');
+    assert.equal(groupOutline(target), `ul[${closedRow('g2')} ${openRow('g1', ['a', 'b', 'n2'])} ""]`);
+    assert.deepEqual(elementsNamed(target, 'li'), [rowTwo, rowOne]);
+
+    // Removing a row releases everything it owned, nested lists included.
+    const rowOneButton = elementsNamed(rowOne, 'button')[0];
+    await fireEvent(rowOneButton);
+    assert.equal(groupOutline(target), `ul[${closedRow('g2')} ""]`);
+    assert.equal(rowOneButton.listeners.click, undefined);
+    assert.equal(liveListeners(document), 4);
+
+    // A row added later builds its nested blocks fresh.
+    await fireEvent(main, 'keydown');
+    assert.equal(groupOutline(target), `ul[${closedRow('g2')} ${openRow('g3', ['z'])} ""]`);
+    assert.equal(liveListeners(document), 7);
+    await fireEvent(elementsNamed(target, 'i')[0]);
+    assert.equal(groupOutline(target), `ul[${closedRow('g2')} ${openRow('g3', ['z', 'n1'])} ""]`);
+
+    component.destroy();
+    assert.equal(liveListeners(document), 0, 'destroying the parent releases every nested listener');
+    assert.deepEqual(target.childNodes, []);
+  });
+
+  test(`${mode}: nested blocks follow the row contract and re-render when the collection is assigned`, async (t) => {
+    // The test reads component state as well as the item. Rows re-render
+    // when their collection is assigned, so the branch follows `strict` only
+    // then: the documented row contract, unchanged for nested blocks.
+    const source = '<script>\nlet strict = false;\nlet rows = [{ id: 1, done: true }, { id: 2, done: false }];\n'
+      + 'function tighten() { strict = true; }\nfunction touch() { rows = rows; }\n</script>'
+      + '<main on:click={tighten} on:keyup={touch}><ul>{#each rows as row (row.id)}<li>{#if row.done && !strict}<b>ok</b>{:else}<i>no</i>{/if}</li>{/each}</ul></main>';
+    const { target, component } = await mount(t, source);
+    const main = target.childNodes[0];
+    assert.equal(outline(elementsNamed(target, 'ul')[0]), 'ul[li[b["ok"] ""] li[i["no"] ""] ""]');
+    await fireEvent(main);
+    assert.equal(outline(elementsNamed(target, 'ul')[0]), 'ul[li[b["ok"] ""] li[i["no"] ""] ""]');
+    await fireEvent(main, 'keyup');
+    assert.equal(outline(elementsNamed(target, 'ul')[0]), 'ul[li[i["no"] ""] li[i["no"] ""] ""]');
+    component.destroy();
+  });
+
+  test(`${mode}: keyless rows with nested blocks are reused by position`, async (t) => {
+    const source = '<script>\nlet rows = [{ open: true, cells: [1, 2] }, { open: false, cells: [3] }];\n'
+      + 'function shift() { rows = rows.slice(1); }\n</script>'
+      + '<main on:click={shift}><table><tbody>{#each rows as row}<tr>{#if row.open}<th>open</th>{/if}{#each row.cells as cell}<td>{cell}</td>{/each}</tr>{/each}</tbody></table></main>';
+    const { target, component } = await mount(t, source);
+    const body = elementsNamed(target, 'tbody')[0];
+    assert.equal(outline(body), 'tbody[tr[th["open"] "" td["1"] td["2"] ""] tr["" td["3"] ""] ""]');
+    const [firstRow] = elementsNamed(target, 'tr');
+    await fireEvent(target.childNodes[0]);
+    // The first row's record now renders the second item: its branch closes
+    // and its inner list shrinks, in place.
+    assert.equal(outline(body), 'tbody[tr["" td["3"] ""] ""]');
+    assert.equal(elementsNamed(target, 'tr')[0], firstRow);
+    component.destroy();
+    assert.deepEqual(target.childNodes, []);
+  });
+
+  test(`${mode}: a nested if inside a nested if inside a row`, async (t) => {
+    const source = '<script>\nlet rows = [{ id: 1, a: true, b: true }];\n'
+      + 'function flipB() { rows = rows.map((row) => ({ ...row, b: !row.b })); }\nfunction flipA() { rows = rows.map((row) => ({ ...row, a: !row.a })); }\n</script>'
+      + '<main on:click={flipB} on:keyup={flipA}><ul>{#each rows as row (row.id)}<li>{#if row.a}<p>a</p>{#if row.b}<q>b</q>{/if}{/if}</li>{/each}</ul></main>';
+    const { target, component } = await mount(t, source);
+    const main = target.childNodes[0];
+    const list = () => outline(elementsNamed(target, 'ul')[0]);
+    assert.equal(list(), 'ul[li[p["a"] q["b"] "" ""] ""]');
+    await fireEvent(main);
+    assert.equal(list(), 'ul[li[p["a"] "" ""] ""]');
+    await fireEvent(main);
+    assert.equal(list(), 'ul[li[p["a"] q["b"] "" ""] ""]');
+    await fireEvent(main, 'keyup');
+    assert.equal(list(), 'ul[li[""] ""]', 'the outer branch took the inner block and its anchor with it');
+    await fireEvent(main, 'keyup');
+    assert.equal(list(), 'ul[li[p["a"] q["b"] "" ""] ""]');
+    component.destroy();
+  });
+
+  test(`${mode}: components inside nested rows and row branches`, async (t) => {
+    countRowDestroys(t);
+    const source = '<script>\nimport Counter from "./Counter.wizz";\n'
+      + 'let groups = [{ id: 1, open: true, lead: { id: 10, text: "a" }, tags: [{ id: 11, text: "a" }, { id: 12, text: "b" }] }, { id: 2, open: false, lead: { id: 20, text: "c" }, tags: [{ id: 21, text: "c" }] }];\n'
+      + 'function noop() {}\n'
+      + 'function toggle() { groups = groups.map((group) => ({ ...group, open: !group.open })); }\n'
+      + 'function reverse() { groups = [...groups].reverse(); }\n</script>'
+      + '<main on:keydown={toggle} on:keyup={reverse}><ul>{#each groups as group (group.id)}<li>'
+      + '{#each group.tags as tag (tag.id)}<Counter todo={tag} onRemove={noop} />{/each}'
+      + '{#if group.open}<Counter todo={group.lead} onRemove={noop} />{/if}'
+      + '</li>{/each}</ul></main>';
+    const { target, component, document } = await mount(t, source, rowChildSource('p'));
+    const main = target.childNodes[0];
+    assert.deepEqual(rowTexts(target), ['a', 'b', 'a', 'c']);
+
+    // Child state lives in its instance and moves with the keyed outer row.
+    await fireEvent(elementsNamed(target, 'span')[3]);
+    assert.deepEqual(rowClicks(target), ['0', '0', '0', '1']);
+    await fireEvent(main, 'keyup');
+    assert.deepEqual(rowTexts(target), ['c', 'a', 'b', 'a']);
+    assert.deepEqual(rowClicks(target), ['1', '0', '0', '0']);
+
+    // Swapping branches destroys the branch child and mounts the other one.
+    await fireEvent(main, 'keydown');
+    assert.deepEqual(rowTexts(target), ['c', 'c', 'a', 'b']);
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 1);
+
+    component.destroy();
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 5, 'every nested child was destroyed');
+    assert.equal(liveListeners(document), 0);
+    assert.deepEqual(target.childNodes, []);
+  });
+}
+
+test('hydration adopts children of nested rows with composed slice keys', async (t) => {
+  countRowDestroys(t);
+  const source = '<script>\nimport Counter from "./Counter.wizz";\n'
+    + 'let groups = [{ id: 1, lead: { id: 10, text: "a" }, tags: [{ id: 11, text: "a" }, { id: 12, text: "b" }] }, { id: 2, lead: { id: 20, text: "c" }, tags: [{ id: 21, text: "c" }] }];\n'
+    + 'function noop() {}\n</script>'
+    + '<main><ul>{#each groups as group (group.id)}<li>{#if group.id === 2}<Counter todo={group.lead} onRemove={noop} />{/if}{#each group.tags as tag (tag.id)}<Counter todo={tag} onRemove={noop} />{/each}</li>{/each}</ul></main>';
+  const modules = await loadNestedModules(t, source, rowChildSource('p'));
+  const { html, state } = modules.render();
+  // Positions compose across lists: <componentId>:<outer>[:<inner>].
+  assert.deepEqual(Object.keys(state.__wizz.components).sort(), ['1:1', '2:0:0', '2:0:1', '2:1:0']);
+  state.__wizz.components['2:0:1'].clicks = 7;
+  const tampered = html.replace('>b</span><i data-wizz-id="2">0</i>', '>b</span><i data-wizz-id="2">7</i>');
+  assert.notEqual(tampered, html);
+  const target = deliverMarkup(modules.document, tampered);
+  const delivered = elementsNamed(target, 'p');
+  const component = modules.clientModule.hydrateComponent(target, {}, state);
+
+  assert.deepEqual(modules.warnings, []);
+  assert.equal(modules.document.metrics.elements, modules.metricsBefore.elements, 'adoption creates no elements');
+  assert.deepEqual(elementsNamed(target, 'p'), delivered);
+  assert.deepEqual(rowClicks(target), ['0', '7', '0', '0'], 'each nested child read its own slice');
+  await fireEvent(elementsNamed(target, 'span')[1]);
+  assert.deepEqual(rowClicks(target), ['0', '8', '0', '0']);
+  component.destroy();
+  assert.equal(globalThis.__wizzTestRowsDestroyed, 4);
+  assert.equal(liveListeners(modules.document), 0);
+  assert.deepEqual(target.childNodes, []);
+});
+
+test('hydration adopts nested branches and inner lists without recreating them', async (t) => {
+  const { document, clientModule, metricsBefore, warnings, render } = await loadGeneratedModules(t, groupSource());
+  const { html, state } = render();
+  const target = deliverMarkup(document, html);
+  const delivered = ['li', 'em', 'ol', 'i', 's'].map((name) => elementsNamed(target, name));
+  const component = clientModule.hydrateComponent(target, {}, state);
+  assert.deepEqual(warnings, []);
+  assert.equal(document.metrics.elements, metricsBefore.elements, 'adoption creates no elements');
+  assert.deepEqual(['li', 'em', 'ol', 'i', 's'].map((name) => elementsNamed(target, name)), delivered);
+  component.destroy();
+  assert.equal(liveListeners(document), 0);
+});
+
+test('a mismatch inside a nested branch of a row falls back to one clean client render', async (t) => {
+  const { document, clientModule, warnings, render } = await loadGeneratedModules(t, groupSource());
+  const { html, state } = render();
+  const tampered = html.replace('>open</em>', '>tampered</em>');
+  assert.notEqual(tampered, html);
+  const target = deliverMarkup(document, tampered);
+  const component = clientModule.hydrateComponent(target, {}, state);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /hydration mismatch/);
+  assert.equal(groupOutline(target), `ul[${openRow('g1', ['a', 'b'])} ${closedRow('g2')} ""]`);
+  assert.equal(liveListeners(document), 8, 'no adopted listener survived the fallback');
+  component.destroy();
+  assert.equal(liveListeners(document), 0);
+});
+
+test('a mismatch inside an inner list row falls back to one clean client render', async (t) => {
+  const { document, clientModule, warnings, render } = await loadGeneratedModules(t, groupSource());
+  const { html, state } = render();
+  const tampered = html.replace('>b</i>', '>tampered</i>');
+  assert.notEqual(tampered, html);
+  const target = deliverMarkup(document, tampered);
+  const component = clientModule.hydrateComponent(target, {}, state);
+  assert.equal(warnings.length, 1);
+  assert.equal(groupOutline(target), `ul[${openRow('g1', ['a', 'b'])} ${closedRow('g2')} ""]`);
+  assert.equal(liveListeners(document), 8);
+  component.destroy();
+});
+
+test('a formatted list hydrates when it is empty, at the top level and inside a row', async (t) => {
+  // An empty list renders nothing, so the whitespace on either side of a
+  // formatted {#each} would merge into one text node; the server separates
+  // it with a marker.
+  const source = '<script>\nlet xs = [];\nlet rows = [{ id: 1, cells: [] }];\nfunction fill() { xs = [1]; rows = [{ id: 1, cells: [2] }]; }\n</script>'
+    + '<main on:click={fill}>\n  <ul>\n    {#each xs as x}\n      <li>{x}</li>\n    {/each}\n  </ul>\n'
+    + '  <ol>{#each rows as row (row.id)}<li>\n    {#each row.cells as cell}\n      <b>{cell}</b>\n    {/each}\n  </li>{/each}</ol>\n</main>';
+  const { document, clientModule, warnings, render } = await loadGeneratedModules(t, source);
+  const { html, state } = render();
+  const target = deliverMarkup(document, html);
+  const component = clientModule.hydrateComponent(target, {}, state);
+  assert.deepEqual(warnings, []);
+  await fireEvent(target.childNodes[0]);
+  assert.equal(outline(elementsNamed(target, 'ul')[0]), 'ul["\\n    " li["1"] "" "\\n  "]');
+  assert.equal(outline(elementsNamed(target, 'ol')[0]), 'ol[li["\\n    " b["2"] "" "\\n  "] ""]');
+  component.destroy();
+});
+
+// Review of milestone 25 step 2.
+test('consecutive empty lists between text runs hydrate and fill in place', async (t) => {
+  // Two empty lists render nothing, so the text before the first and after
+  // the last would merge; the server separates them with one marker.
+  const source = '<script>\nlet a = [];\nlet b = [];\nfunction fill() { a = [1]; b = [2, 3]; }\n</script>'
+    + '<main on:click={fill}><div>\n  {#each a as x}<span>{x}</span>{/each}{#each b as y}<b>{y}</b>{/each}\n</div></main>';
+  const { document, clientModule, warnings, render } = await loadGeneratedModules(t, source);
+  const { html, state } = render();
+  assert.match(html, /<div[^>]*>\n  <!-- -->\n<\/div>/);
+  const target = deliverMarkup(document, html);
+  const component = clientModule.hydrateComponent(target, {}, state);
+  assert.deepEqual(warnings, []);
+  await fireEvent(target.childNodes[0]);
+  assert.equal(outline(elementsNamed(target, 'div')[0]), 'div["\\n  " span["1"] "" b["2"] b["3"] "" "\\n"]');
+  component.destroy();
+});
+
+for (const [mode, mount] of Object.entries(mountBothWays)) {
+  test(`${mode}: a nested list may reuse its row's item name`, async (t) => {
+    // The inner `item` shadows the outer one only inside the inner body;
+    // its collection is read from the outer binding on every target.
+    const source = '<script>\nlet rows = [{ id: 1, item: "x", cells: ["a", "b"] }];\nfunction grow() { rows = [{ id: 1, item: "y", cells: ["a", "b", "c"] }]; }\n</script>'
+      + '<main on:click={grow}><ul>{#each rows as item (item.id)}<li><b>{item.item}</b>{#each item.cells as item}<i>{item}</i>{/each}</li>{/each}</ul></main>';
+    const { target, component } = await mount(t, source);
+    assert.equal(outline(elementsNamed(target, 'ul')[0]), 'ul[li[b["x"] i["a"] i["b"] ""] ""]');
+    await fireEvent(target.childNodes[0]);
+    assert.equal(outline(elementsNamed(target, 'ul')[0]), 'ul[li[b["y"] i["a"] i["b"] i["c"] ""] ""]');
+    component.destroy();
+    assert.deepEqual(target.childNodes, []);
+  });
+}

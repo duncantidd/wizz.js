@@ -250,13 +250,17 @@ test('language_contract documents the version triple, language surface, and diag
   const { text } = await registry.call('language_contract', {});
   // The literal triple is pinned deliberately: a version bump fails this
   // test until the contract text has been reviewed against the compiler.
-  assert.match(text, /compiler 1\.27\.0, syntax 1\.7\.0, output 1\.14\.0/);
+  assert.match(text, /compiler 1\.28\.0, syntax 1\.8\.0, output 1\.15\.0/);
   // Reviewed for 1.23.0 / output 1.13.0 (issues #69 and #73): the expression grammar, bindings, and G026 warnings.
   // Reviewed for 1.24.0: a CLI-only release (milestone 24, wizz init --sample/--bare); syntax and output are unchanged, so the contract text stands as is.
   // Reviewed for 1.25.0: --compact (milestone 23) and a script-lexer line-terminator fix; no component syntax or generated output change, so the contract text stands as is.
   // Reviewed for 1.26.0 (milestone 26): the reactivity paragraph now teaches the self-assignment idiom and WIZZ-G027.
   // Reviewed for 1.27.0 (milestone 25 step 1): {#each} bodies and the Components section admit component tags with per-row ownership.
   assert.match(text, /root: a native element or a component tag/);
+  // Reviewed for 1.28.0 (milestone 25 step 2): nested blocks in each bodies and member-path collections.
+  assert.match(text, /\{#each\} nest at any depth and see the item variable/);
+  assert.match(text, /member path\n  \(store\.items/);
+  assert.doesNotMatch(text, /do not support nested/);
   assert.match(text, /\(<TodoItem todo=\{todo\} onRemove=\{remove\} \/>\)/);
   assert.doesNotMatch(text, /do not support\n?\s*components/);
   assert.match(text, /warning WIZZ-G027/);
@@ -720,10 +724,9 @@ test('every documented compile-error limit fails with the code the table cites',
       .map((expression) => [`expression ${expression}`, component('let a = { b: 1 };', `<p>{${expression}}</p>`), 'WIZZ-P033']),
     ['quoted attribute interpolation', component('let kind = "x";', '<div class="card {kind}"></div>'), 'WIZZ-P055'],
     ['{:else if}', component('let a = 1;', '<div>{#if a === 1}<b>a</b>{:else if a === 2}<i>b</i>{/if}</div>'), 'WIZZ-P033'],
-    ['each member collection', component('let s = { xs: [] };', '<ul>{#each s.xs as x}<li>{x}</li>{/each}</ul>'), 'WIZZ-P002'],
+    ['each computed collection', component('let s = { xs: [] };', '<ul>{#each s.xs.filter(f) as x}<li>{x}</li>{/each}</ul>'), 'WIZZ-P002'],
     ['each index alias', component('let xs = [];', '<ul>{#each xs as x, i}<li>{x}</li>{/each}</ul>'), 'WIZZ-P002'],
-    ['each body nested if', component('let xs = [];', '<ul>{#each xs as x}<li>{#if x === 1}<b>a</b>{/if}</li>{/each}</ul>'), 'WIZZ-G005'],
-    ['each body nested each', component('let xs = [];', '<ul>{#each xs as x}<li>{#each xs as y}<b>{y}</b>{/each}</li>{/each}</ul>'), 'WIZZ-G005'],
+    ['each body block as the item root', component('let xs = [];', '<ul>{#each xs as x}{#if x}<li>a</li>{/if}{/each}</ul>'), 'WIZZ-G003'],
     ['each body two roots', component('let xs = [];', '<ul>{#each xs as x}<li>{x}</li><li>{x}</li>{/each}</ul>'), 'WIZZ-G003'],
     ['component children', component(imports, '<div><Card>hi</Card></div>'), 'WIZZ-G008'],
     ['component on:', component(imports, '<div><Card on:click={f} /></div>'), 'WIZZ-G011'],
@@ -746,6 +749,12 @@ test('every documented compile-error limit fails with the code the table cites',
   assert.equal(compileCode(component(imports, '<ul>{#each xs as x}<li><Card /></li>{/each}</ul>')), null);
   assert.equal(compileCode(component(imports, '<ul>{#each xs as x (x.id)}<Card item={x} onPick={f} />{/each}</ul>')), null);
   assert.ok(TEMPLATE_LIMITS.every((row) => !row.limit.includes('WIZZ-G004') && !row.failure.includes('WIZZ-G004')));
+  // Retired with milestone 25 step 2: nested {#if}/{#each} inside each
+  // bodies compile, member-path collections included, and no row cites G005.
+  assert.equal(compileCode(component('let xs = [];', '<ul>{#each xs as x}<li>{#if x === 1}<b>a</b>{/if}</li>{/each}</ul>')), null);
+  assert.equal(compileCode(component('let xs = [];', '<ul>{#each xs as x}<li>{#each x.ys as y}<b>{y}</b>{/each}</li>{/each}</ul>')), null);
+  assert.equal(compileCode(component('let s = { xs: [] };', '<ul>{#each s.xs as x}<li>{x}</li>{/each}</ul>')), null);
+  assert.ok(TEMPLATE_LIMITS.every((row) => !row.limit.includes('WIZZ-G005') && !row.failure.includes('WIZZ-G005')));
   // The {#each} body workaround's claims about props: an arrow prop is a
   // grammar error, and a call that returns a function compiles.
   assert.equal(compileCode(component(imports, '<ul>{#each xs as x (x.id)}<Card onPick={() => f(x.id)} />{/each}</ul>')), 'WIZZ-P032');

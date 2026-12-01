@@ -267,7 +267,7 @@ test('emits each-item listeners through the scoped helper and a per-record drop 
   assert.match(source, /drop: __wizzDrop,\n {6}update\(__wizzItem\) \{\n {8}item = __wizzItem;/);
   // A removed record drops its listeners; the owning scope drops the rest.
   assert.match(source, /if \(!__wizzNext\.has\(__wizzKey\)\) \{ __wizzNode_1\.removeChild\(__wizzRecord\.node\); for \(const __wizzDropItem of __wizzRecord\.drop\) __wizzDropItem\(\); \}/);
-  assert.match(source, /__wizzDrop\.push\(\(__wizzDetach\) => \{\n {4}__wizzRecords_2\.forEach\(\(__wizzRecord\) => \{\n {6}for \(const __wizzDropItem of __wizzRecord\.drop\) __wizzDropItem\(\);\n {4}\}\);\n {4}__wizzRecords_2\.clear\(\);\n {2}\}\);/);
+  assert.match(source, /__wizzDrop\.push\(\(__wizzDetach\) => \{ __wizzRecords_2\.forEach\(\(__wizzRecord\) => \{ for \(const __wizzDropItem of __wizzRecord\.drop\) __wizzDropItem\(\); \}\); __wizzRecords_2\.clear\(\); \}\);/);
 });
 
 test('each items without listeners keep the listener-free record shape', () => {
@@ -293,7 +293,8 @@ test('a nested each-body component mounts per item after attachment and is owned
   assert.match(source, /__wizzMounts\.push\(\(\) => \{\n {6}const __wizzMountParent = __wizzNode_5\.parentNode;\n {6}__wizzChild_1 = Row\(__wizzMountParent, \{ "todo": item \}, __wizzNode_5\);\n {6}__wizzMountParent\.removeChild\(__wizzNode_5\);\n {6}__wizzDrop\.push\(\(\) => __wizzChild_1\.destroy\(\)\);\n {4}\}\);/);
   assert.doesNotMatch(source, /__wizzRecord\.node = /, 'only a root component repoints the record');
   // The record rebinds the item and hands the row its props.
-  assert.match(source, /update\(__wizzItem\) \{\n {8}item = __wizzItem;\n {8}__wizzNode_3\.childNodes\[0\]\.nodeValue = String\(item\.name\);\n {8}if \(__wizzChild_1 && __wizzChild_1\.setProps\) __wizzChild_1\.setProps\(\{ "todo": item \}\);/);
+  // Text is written through its own node variable, never a child index.
+  assert.match(source, /update\(__wizzItem\) \{\n {8}item = __wizzItem;\n {8}__wizzNode_4\.nodeValue = String\(item\.name\);\n {8}if \(__wizzChild_1 && __wizzChild_1\.setProps\) __wizzChild_1\.setProps\(\{ "todo": item \}\);/);
   // First pass defers mounts to the component scope; later passes run them.
   assert.match(source, /__wizzUpdateList_2\(items, __wizzChildMounts\);/);
   assert.match(source, /__wizzLists\.push\(\(__wizzChanged\) => \{ if \(__wizzChanged\.items\) __wizzUpdateList_2\(items\); \}\);/);
@@ -461,7 +462,7 @@ test('a list directly in a branch detaches its records; a deeper one leaves with
   const direct = generateCreateFunction(reactiveIf([each()]));
   assert.match(direct, /__wizzParent\.insertBefore\(__wizzAnchor_2, __wizzAnchor\);\n {2}__wizzNodes\.push\(__wizzAnchor_2\);/);
   assert.match(direct, /__wizzParent\.insertBefore\(__wizzRecord\.node, __wizzAnchor_2\);/);
-  assert.match(direct, /__wizzRecords_2\.forEach\(\(__wizzRecord\) => \{\n {6}if \(__wizzDetach\) __wizzParent\.removeChild\(__wizzRecord\.node\);\n {4}\}\);/);
+  assert.match(direct, /__wizzRecords_2\.forEach\(\(__wizzRecord\) => \{ if \(__wizzDetach\) __wizzParent\.removeChild\(__wizzRecord\.node\); \}\);/);
 
   const nested = generateCreateFunction(reactiveIf([{ type: 'Element', name: 'ul', attributes: [], children: [each()] }]));
   assert.doesNotMatch(nested, /__wizzDetach/, 'the list element carries its items out');
@@ -486,22 +487,72 @@ test('an if block without dependencies is selected inline at mount', () => {
   assert.doesNotMatch(source, /__wizzIfBlock|__wizzIfMake|__wizzAnchor/);
 });
 
-test('rejects nested blocks inside each block bodies', () => {
-  const nestedIf = createEachTemplate(null, [{
-    type: 'Element',
-    name: 'li',
-    attributes: [],
-    children: [{ type: 'IfBlock', test: 'item.active', consequent: [], alternate: null, children: [] }]
-  }]);
-  assert.throws(() => generateCreateFunction(nestedIf), /Each block bodies do not support 'IfBlock' nodes yet\./);
+// Milestone 25 step 2: nested blocks inside each bodies (WIZZ-G005 retired).
+const itemIf = (consequent, alternate = null, test = 'item.active') => ({ type: 'IfBlock', test, dependencies: [], consequent, alternate, children: consequent });
+const liWith = (children) => ({ type: 'Element', name: 'li', attributes: [], children });
 
-  const nestedEach = createEachTemplate(null, [{
-    type: 'Element',
-    name: 'li',
-    attributes: [],
-    children: [{ type: 'EachBlock', collection: 'inner', item: 'sub', key: null, children: [] }]
-  }]);
-  assert.throws(() => generateCreateFunction(nestedEach), /Each block bodies do not support 'EachBlock' nodes yet\./);
+test('an if block inside an item is owned by the record and re-tested on every item update', () => {
+  const source = generateCreateFunction(createEachTemplate('id', [liWith([
+    itemIf([{ type: 'Element', name: 'b', attributes: [], children: [{ type: 'Expression', value: 'item.name' }] }], [{ type: 'Text', value: 'off' }])
+  ])]));
+  // The makers live inside the item, so they close over its variable.
+  assert.match(source, /function __wizzCreateItem_2\(item\) \{\n {4}const __wizzDrop = \[\];\n {4}const __wizzNode_3 = document\.createElement\("li"\);\n {4}const __wizzItemIfAnchor_4 = document\.createTextNode\(""\);\n {4}__wizzNode_3\.appendChild\(__wizzItemIfAnchor_4\);\n {4}function __wizzItemIfMake_4_1\(__wizzParent, __wizzAnchor\) \{/);
+  assert.match(source, /function __wizzItemIfMake_4_0\(__wizzParent, __wizzAnchor\) \{/);
+  // A test without reactive dependencies still re-runs: the item may change.
+  assert.match(source, /const __wizzItemIf_4 = __wizzIfBlock\(__wizzNode_3, __wizzItemIfAnchor_4, \(\) => \(item\.active\), \[__wizzItemIfMake_4_0, __wizzItemIfMake_4_1\], -1, null\);\n {4}__wizzItemIf_4\.sync\(null, true, null\);\n {4}__wizzDrop\.push\(__wizzItemIf_4\.drop\);/);
+  // Branch content re-renders through the branch scope's lists.
+  assert.match(source, /__wizzLists\.push\(\(\) => \{\n {8}__wizzNode_6\.nodeValue = String\(item\.name\);\n {6}\}\);/);
+  assert.match(source, /update\(__wizzItem\) \{\n {8}item = __wizzItem;\n {8}__wizzItemIf_4\.sync\(null, true, null\);\n {6}\}/);
+  // Item-level blocks are never numbered as component-level blocks.
+  assert.doesNotMatch(source, /__wizzIfMake_\d|__wizzIfScope_/);
+});
+
+test('an each block inside an item owns its own records and re-reads its collection', () => {
+  const source = generateCreateFunction(createEachTemplate('id', [liWith([
+    { type: 'EachBlock', collection: 'item.tags', item: 'tag', key: 'id', children: [{ type: 'Element', name: 'i', attributes: [], children: [{ type: 'Expression', value: 'tag.label' }] }] }
+  ])]));
+  const item = source.slice(source.indexOf('function __wizzCreateItem_2'), source.indexOf('function __wizzUpdateList_2'));
+  assert.match(item, /const __wizzAnchor_4 = document\.createTextNode\(""\);\n {4}__wizzNode_3\.appendChild\(__wizzAnchor_4\);\n {4}const __wizzRecords_4 = new Map\(\);/);
+  assert.match(item, /function __wizzCreateItem_4\(tag\) \{/);
+  assert.match(item, /__wizzNode_3\.insertBefore\(__wizzRecord\.node, __wizzAnchor_4\);/);
+  assert.match(item, /__wizzUpdateList_4\(item\.tags\);\n {4}return \{/);
+  assert.match(item, /item = __wizzItem;\n {8}__wizzUpdateList_4\(item\.tags\);/);
+  // Inner rows own nothing, so the inner list needs no disposer: it leaves
+  // with the element that holds it.
+  assert.doesNotMatch(item, /__wizzDrop\.push\(\(__wizzDetach\)/);
+});
+
+test('an inner list whose rows own listeners is released with its outer row', () => {
+  const source = generateCreateFunction(createEachTemplate('id', [liWith([
+    { type: 'EachBlock', collection: 'item.tags', item: 'tag', key: null, children: [listenerItem()] }
+  ])]));
+  const item = source.slice(source.indexOf('function __wizzCreateItem_2'), source.indexOf('function __wizzUpdateList_2'));
+  assert.match(item, /__wizzDrop\.push\(\(__wizzDetach\) => \{ __wizzRecords_4\.forEach\(\(__wizzRecord\) => \{ for \(const __wizzDropItem of __wizzRecord\.drop\) __wizzDropItem\(\); \}\); __wizzRecords_4\.clear\(\); \}\);/);
+  // The handler reads both item variables through the closures.
+  assert.match(item, /__wizzOn\(__wizzNode_\d+, "click", \(\) => pick\(item\)\)/);
+});
+
+test('a component inside an item branch defers its mount to the item and the branch owns it', () => {
+  const source = generateCreateFunction(createEachTemplate('id', [liWith([itemIf([rowTag()])])]), rowImports);
+  assert.match(source, /function __wizzCreateItem_2\(item, __wizzMounts\) \{/);
+  // The first branch's mounts join the item's deferred mounts.
+  assert.match(source, /__wizzItemIf_4\.sync\(null, true, __wizzMounts\);/);
+  const maker = source.slice(source.indexOf('function __wizzItemIfMake_4_1'));
+  assert.match(maker, /const __wizzMounts = \[\];/);
+  assert.match(maker, /__wizzMounts\.push\(\(\) => \{/);
+  assert.match(maker, /return \{ lists: __wizzLists, drop: __wizzDrop, mounts: __wizzMounts, nodes: __wizzNodes \};/);
+});
+
+test('an if block directly in an inner branch nests its anchor in the branch nodes', () => {
+  const inner = itemIf([{ type: 'Text', value: 'deep' }], null, 'item.deep');
+  const source = generateCreateFunction(createEachTemplate('id', [liWith([itemIf([inner])])]));
+  const outerMaker = source.slice(source.indexOf('function __wizzItemIfMake_4_1'));
+  assert.match(outerMaker, /__wizzParent\.insertBefore\(__wizzItemIfAnchor_5, __wizzAnchor\);\n {6}__wizzNodes\.push\(__wizzItemIfAnchor_5\);/);
+  assert.match(outerMaker, /__wizzIfBlock\(__wizzParent, __wizzItemIfAnchor_5, \(\) => \(item\.deep\), \[null, __wizzItemIfMake_5_1\], -1, null\);/);
+});
+
+test('item roots must still be one element, and blocks cannot be the item root', () => {
+  assert.throws(() => generateCreateFunction(createEachTemplate('id', [itemIf([liWith([])])])), (error) => error.code === 'WIZZ-G003');
 });
 test('emits component tags with attributes as mount calls carrying props', () => {
   const source = generateCreateFunction({

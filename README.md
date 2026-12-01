@@ -47,8 +47,8 @@ The `.wizz` template language is deliberately small. Read this table before desi
 | --- | --- | --- | --- | --- |
 | Expressions `{...}` | Identifiers, member access (`a.b`), number (`1`, `1.5`), string, `true`/`false`/`null` literals, `+ - * /`, `=== !== < > <= >=`, `&&`/`\|\|`, unary `!`/`-`, the conditional `a ? b : c`, calls of a function or method (`plural(n)`, `name.trim()`), and parentheses. | No indexing (`a[0]`), `==`/`!=`, `??`, `?.`, `++`/`--`, template literals, array/object literals, arrow functions, or calling a call result (`f()()`). A call updates only when a reactive name it is given changes: a function reading state internally is not tracked. `eval`, `Function`, `constructor`, `__proto__`, and the timers cannot appear in an expression that calls. | Excluded forms: compile error (WIZZ-P033); state read inside a called function: silent | Pass the state a function needs as arguments: `{plural(entries.length)}`, not `{plural()}`. For anything outside the grammar, compute the value in a script handler into a reactive `let` and render `{label}`. |
 | `{#if}` | `{#if cond}...{:else}...{/if}`, nesting, events, lists, and components inside branches. The test is re-evaluated whenever a reactive `let` or prop it reads changes, and the branch is replaced: the old one leaves the DOM with its listeners and child components, and the new one is built from current state. | No `{:else if}`. A test that reads only `const` values is evaluated once, at mount. A replaced branch is rebuilt, so DOM state inside it (typed input text, scroll position, a child component's own state) is not kept. | `{:else if}`: compile error (WIZZ-P033); `const` test and lost branch state: silent | Chain conditions by nesting `{#if}` inside `{:else}`. Keep state that must survive a hidden branch in a script `let`, or keep the element mounted and toggle it with `hidden={flag}`. |
-| `{#each}` collection | A bare identifier naming a top-level `let` array, keyed `(item.id)` or keyless. | No member collections (`state.items`) or index alias (`item, i`). A `const` collection renders once. An in-place method (`items.push(x)`) changes the array without an update until the name is assigned. | Syntax: WIZZ-P002; `const`: silent; an in-place call with no later assignment in its function: warning WIZZ-G027 | Assign after mutating, `items.push(x); items = items;` (the assignment is the trigger, not a new reference; in-place-changed items re-render too), or assign a copy: `items = [...items, x]`. Store any index or flag you need on the items themselves. |
-| `{#each}` body | Exactly one root per item: a native element or a component tag (`<TodoItem todo={todo} />`), and components anywhere inside the item element. Text, dynamic attributes, and component props update when the collection is assigned. Each row gets its own component instance: it mounts with the item, is destroyed with it, and keeps its own state when a keyed item moves (keyless rows reuse instances by position). `on:` handlers anywhere in the item run with the item variable in scope (`on:click={() => remove(item.id)}`); they attach per item and detach when the item is removed. | No nested `{#if}`/`{#each}` (WIZZ-G005); one root only (WIZZ-G003); the block must sit inside a native element. A row re-renders only when the collection is assigned, so a row prop or text that reads other state (`selected={current}`) keeps its old value until then. A handler expression is evaluated once per item, so `on:click={makeHandler(item)}` keeps the handler built from the item's first value. | Compile error; a stale `makeHandler(item)` or outer-state read: silent | Write per-row handlers as inline arrows, which read the item when they run: `on:click={() => pick(item.id)}`. Pass row components the item and a stable callback (`<TodoItem todo={todo} onRemove={remove} />`, the child calls `onRemove(todo.id)`). Arrows are not valid in props (`onRemove={() => remove(todo.id)}` is WIZZ-P032), and a prop that calls a function returning a new one (`onRemove={makeRemover(todo.id)}`) is a new value on every list update, which re-renders its row. Put per-row flags and variants (`selected`, a class suffix) on the items themselves. |
+| `{#each}` collection | A top-level `let` array named directly (`items`) or through a member path (`store.items`; inside a row, the item variable too: `{#each group.tags as tag}`), keyed `(item.id)` or keyless. A member-path list re-renders when its root name is assigned. | No index alias (`item, i`) and no computed collection (`items[0]`, `items.filter(f)`). A `const` collection renders once. An in-place method (`items.push(x)`) changes the array without an update until the name is assigned. | Syntax: WIZZ-P002; `const`: silent; an in-place call with no later assignment in its function: warning WIZZ-G027 | Assign after mutating, `items.push(x); items = items;` (the assignment is the trigger, not a new reference; in-place-changed items re-render too), or assign a copy: `items = [...items, x]`. Store any index or flag you need on the items themselves. |
+| `{#each}` body | Exactly one root per item: a native element or a component tag (`<TodoItem todo={todo} />`), and components anywhere inside the item element. Text, dynamic attributes, component props, and nested blocks update when the collection is assigned. `{#if}` and `{#each}` blocks nest at any depth inside the item, with the item variable in scope for their tests and collections; a closed branch or removed row releases everything it created. Each row gets its own component instance: it mounts with the item, is destroyed with it, and keeps its own state when a keyed item moves (keyless rows reuse instances by position). `on:` handlers anywhere in the item run with the item variable in scope (`on:click={() => remove(item.id)}`); they attach per item and detach when the item is removed. | One root only (WIZZ-G003), so a block cannot be the item root; the block must sit inside a native element. A row re-renders only when the collection is assigned, so a row prop, text, or nested `{#if}` test that reads other state (`selected={current}`, `{#if editing === item.id}`) keeps its old value until then. A handler expression is evaluated once per item, so `on:click={makeHandler(item)}` keeps the handler built from the item's first value. | Compile error; a stale `makeHandler(item)` or outer-state read: silent | Assign the collection after changing state its rows read (`editing = id; items = items;`). Write per-row handlers as inline arrows, which read the item when they run: `on:click={() => pick(item.id)}`. Pass row components the item and a stable callback (`<TodoItem todo={todo} onRemove={remove} />`, the child calls `onRemove(todo.id)`). Arrows are not valid in props (`onRemove={() => remove(todo.id)}` is WIZZ-P032), and a prop that calls a function returning a new one (`onRemove={makeRemover(todo.id)}`) is a new value on every list update, which re-renders its row. Put per-row flags and variants (`selected`, a class suffix) on the items themselves. |
 | Dynamic attributes | `name={expr}` updates reactively; `value`, `checked`, and `disabled` are set as DOM properties. HTML boolean attributes (`hidden`, `required`, `readonly`, `open`, `inert`, `multiple`, ...) are present when the value is truthy and removed when it is falsy, so `hidden={false}` shows the element. Any other attribute is removed when the value is `null` or `undefined`. | Outside the boolean list, `false` renders the string `"false"` rather than removing the attribute, because `aria-*`, `draggable`, and `spellcheck` give `"false"` its own meaning. | Silent | Hold `null` in state to drop a non-boolean attribute (`let tip = null;` with `title={tip}`). |
 | Quoted attribute values | Static text: `class="card"`. | Braces inside quotes are not interpolated, so `class="card {kind}"` is rejected instead of rendering literal text. Braces that hold no expression (`data-x='{"a":1}'`) stay literal. | Compile error (WIZZ-P055) | Use one expression for the whole value: `class={'card ' + kind}`. |
 | Event handlers | `on:<event>={handler}` with a named script function or an inline arrow; assignments inside inline arrows update the DOM, parenthesized or not (`on:input={(e) => (name = e.target.value)}`). | An assignment nested inside an expression (`ok ? a = 1 : 0`, `g(a = 1)`, an unbraced `if (x) a = 1`), in a handler or in the script, does not schedule an update. | Compiles with warning WIZZ-G026 (build output, MCP diagnostics, `compile().warnings`) | Write each mutation as its own statement (`a = 1; g(a);`, `if (x) { a = 1; }`), or move the logic into a named function. |
@@ -172,7 +172,7 @@ Print what you have installed with:
 wizz --version
 ```
 
-which prints the compiler and contract version triple, for example `wizz 1.27.0 (compiler 1.27.0, syntax 1.7.0, output 1.14.0)`. The public CLI accepts `init`, `build`, `dev`, `mcp`, `update`, `install-vscode-extension`, and `--version`; `init` accepts an optional directory plus `--force` and one of `--sample`/`--bare`, `build` accepts either no directory arguments or both an input and an output directory, plus the optional `--json`, `--adapter <name>`, and `--compact` flags, `dev` accepts optional `--port <n>` and `--host <addr>`, and `mcp` accepts optional `--root <dir>` and `--allow-write`.
+which prints the compiler and contract version triple, for example `wizz 1.28.0 (compiler 1.28.0, syntax 1.8.0, output 1.15.0)`. The public CLI accepts `init`, `build`, `dev`, `mcp`, `update`, `install-vscode-extension`, and `--version`; `init` accepts an optional directory plus `--force` and one of `--sample`/`--bare`, `build` accepts either no directory arguments or both an input and an output directory, plus the optional `--json`, `--adapter <name>`, and `--compact` flags, `dev` accepts optional `--port <n>` and `--host <addr>`, and `mcp` accepts optional `--root <dir>` and `--allow-write`.
 
 `wizz dev` requires an `index.html` document shell in the project directory. It validates that requirement before opening the server, so a missing shell reports an error and exits instead of failing later while handling a request. Build failures and invalid command usage also exit non-zero.
 
@@ -343,7 +343,7 @@ For arrays of primitives, or any collection where positional identity is enough,
 
 A keyless block reconciles by array index: on reassignment each rendered row updates in place with the item now at its position, rows are appended as the collection grows, and rows beyond the new length are removed. Rows are reused by position, not by item identity.
 
-In both forms the collection must be a reactive `let` for updates to run (a `const` collection renders once at mount), the block must be nested inside a native element, and the body must contain exactly one root: a native element or an imported component tag. Each blocks do not support nested `if`/`each` blocks inside the repeated content yet; that is a compile-time error rather than silently ignored. A row re-renders only when the collection is assigned, so text or a prop in the row that reads other state keeps its old value until the next assignment — put per-row values on the items.
+In both forms the collection must be a reactive `let` for updates to run (a `const` collection renders once at mount), the block must be nested inside a native element, and the body must contain exactly one root: a native element or an imported component tag. The collection can also be a member path such as `store.items`; the list re-renders when `store` is assigned. A row re-renders only when the collection is assigned, so text or a prop in the row that reads other state keeps its old value until the next assignment — put per-row values on the items.
 
 Event directives work anywhere inside the repeated content, and their handlers see the item variable:
 
@@ -364,6 +364,42 @@ Event directives work anywhere inside the repeated content, and their handlers s
 ```
 
 Each rendered item gets its own listeners; they are attached when the item is created and removed when the item leaves the list (or the component is destroyed). An inline arrow reads the item when it runs, so it always sees the item's current value — including after a keyed item is replaced by a new object. The handler expression itself is evaluated once per item, so prefer `on:click={() => pick(item.id)}` over `on:click={makeHandler(item)}`, which would keep the handler built from the item's first value.
+
+### Nested blocks in rows
+
+Inside the row's root, `{#if}` and `{#each}` blocks nest at any depth, and they see the item variable. A nested list can iterate a field of its row:
+
+```wizz
+<script>
+  let groups = [
+    { id: 1, name: 'Fruit', open: true, items: [{ id: 1, label: 'Apple' }] },
+    { id: 2, name: 'Bread', open: false, items: [] }
+  ];
+
+  function toggle(id) {
+    groups = groups.map((group) => (group.id === id ? { ...group, open: !group.open } : group));
+  }
+</script>
+
+<ul>
+  {#each groups as group (group.id)}
+    <li>
+      <button on:click={() => toggle(group.id)}>{group.name}</button>
+      {#if group.open}
+        <ol>
+          {#each group.items as item (item.id)}
+            <li>{item.label}</li>
+          {/each}
+        </ol>
+      {:else}
+        <span>closed</span>
+      {/if}
+    </li>
+  {/each}
+</ul>
+```
+
+Every row owns its nested blocks. A nested `{#if}` is re-tested and a nested list is re-read whenever the row updates, so they follow the row contract above: they change when the outer collection is assigned. A test that reads other state, such as `{#if editing === item.id}`, is re-tested only then, so assign the collection after changing that state (`editing = id; items = items;`). Closing a branch or removing a row releases everything it created: inner rows, listeners, and child components. Nested blocks render on the server and hydrate in place.
 
 ### Row components
 
@@ -654,7 +690,7 @@ As a consumer of generated modules, within one `output` major version every gene
 A breaking change to either contract bumps its major version and the compiler's major version. Every compiled module is stamped with all three versions on its first line, so build artifacts stay traceable to the compiler that produced them:
 
 ```js
-// Generated by Wizz 1.27.0 (component syntax 1.7.0, generated output 1.14.0). Edits will be overwritten.
+// Generated by Wizz 1.28.0 (component syntax 1.8.0, generated output 1.15.0). Edits will be overwritten.
 ```
 
 `compile()` also returns the frozen version table as its `version` field.
@@ -682,7 +718,7 @@ const { source } = compile(homeSource, { filePath: 'src/pages/Home.wizz', hydrat
 
 The generated module keeps its default `mountComponent(target, props)` export and additionally exports `hydrateComponent(target, props, state)`. Hydration adopts the server-rendered DOM in place — verifying tags, `data-wizz-id` attributes, and text contents against the template AST — attaches event listeners after the walk passes, and drives the usual reactive updates. On any mismatch it emits one `console.warn('[wizz] hydration mismatch: …')`, clears the mount point, and falls back to a full client render, so a failed hydration is always safe.
 
-The server-renderable surface covers everything with a deterministic initial rendering: static markup, text interpolations, dynamic attributes, top-level props, the `{#if}` branch selected at render time (the client replaces it when its condition changes), `{#each}` lists (browser target's body restrictions apply: one root element per item, no components; `on:` directives are client-only and never rendered), and **imported component tags**. A component tag renders by calling the child's own server module, so the surface is defined recursively — a page is server-renderable when its entire component tree is. Child state snapshots serialize under the framework-reserved `__wizz` key (`state.__wizz.components["<componentId>"]`); reactive variable names cannot start with `__wizz`, so the namespace stays framework-owned. Event handlers and lifecycle hooks remain client-only, and author scripts that read browser globals (e.g. `document.location`) are the author's responsibility — the compile gate passes but `renderComponent()` fails at runtime, exactly like any nondeterministic module state in other frameworks. Server output produces no source map.
+The server-renderable surface covers everything with a deterministic initial rendering: static markup, text interpolations, dynamic attributes, top-level props, the `{#if}` branch selected at render time (the client replaces it when its condition changes), `{#each}` lists (browser target's body rule applies: one root per item, an element or a component tag; nested `{#if}`/`{#each}` blocks, row components, and the blocks inside them render too; `on:` directives are client-only and never rendered), and **imported component tags**. A component tag renders by calling the child's own server module, so the surface is defined recursively — a page is server-renderable when its entire component tree is. Child state snapshots serialize under the framework-reserved `__wizz` key (`state.__wizz.components["<componentId>"]`); reactive variable names cannot start with `__wizz`, so the namespace stays framework-owned. Event handlers and lifecycle hooks remain client-only, and author scripts that read browser globals (e.g. `document.location`) are the author's responsibility — the compile gate passes but `renderComponent()` fails at runtime, exactly like any nondeterministic module state in other frameworks. Server output produces no source map.
 
 ### Component trees, eligibility, and nested hydration
 

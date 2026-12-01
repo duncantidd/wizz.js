@@ -343,6 +343,63 @@ test('benchmark fixture mounts and updates 1,000 keyed row components with exact
   t.diagnostic(`1,000 row components mounted in ${mountDuration.toFixed(2)} ms; relabel ${relabelDuration.toFixed(2)} ms; keyed reverse ${reverseDuration.toFixed(2)} ms; destroy ${destroyDuration.toFixed(2)} ms`);
 });
 
+test('benchmark fixture switches 100 row branches holding 1,000 inner rows with exact costs', (t) => {
+  // Milestone 25 step 2: every row owns an {#if} whose branch holds an
+  // inner keyed list with listeners. The counts pin that a branch builds and
+  // drops only its own nodes and listeners, and that keyed moves create
+  // nothing.
+  const scheduled = [];
+  const flush = () => { while (scheduled.length > 0) scheduled.shift()(); };
+  const document = createInstrumentedDocument();
+  let start = performance.now();
+  const { target, component } = mountFixture('benchmark-nested', document, (callback) => scheduled.push(callback));
+  const mountDuration = performance.now() - start;
+  const main = target.childNodes[0];
+  const [toggle, reverse, list] = main.childNodes;
+  const rows = () => list.childNodes.filter((node) => node.name === 'li');
+  const openRows = () => rows().filter((row) => row.childNodes.some((node) => node.name === 'ol'));
+
+  // main, two buttons, the list; li + b per row; ol + 10 i per open row.
+  assert.equal(document.metrics.elements, 4 + 100 * 2 + 50 * 11);
+  assert.equal(document.metrics.addedListeners, 2 + 50 * 10);
+  assert.equal(openRows().length, 50);
+  assert.equal(document.metrics.queries, 0);
+
+  // Every branch flips: 50 close and drop 500 listeners, 50 open and build
+  // 550 elements with 500 listeners. Nothing else is created.
+  let before = { ...document.metrics };
+  start = performance.now();
+  toggle.dispatchEvent('click');
+  flush();
+  const toggleDuration = performance.now() - start;
+  assert.equal(document.metrics.elements - before.elements, 50 * 11);
+  assert.equal(document.metrics.addedListeners - before.addedListeners, 500);
+  assert.equal(document.metrics.removedListeners - before.removedListeners, 500);
+  assert.deepEqual(openRows().map((row) => row.childNodes[0].childNodes[0].nodeValue).slice(0, 2), ['1', '3']);
+
+  // A keyed reverse moves rows with their branches and inner lists intact:
+  // no element is created and no listener changes hands.
+  const movedRow = openRows()[0];
+  const movedList = movedRow.childNodes[1];
+  before = { ...document.metrics };
+  start = performance.now();
+  reverse.dispatchEvent('click');
+  flush();
+  const reverseDuration = performance.now() - start;
+  assert.equal(document.metrics.elements, before.elements);
+  assert.equal(document.metrics.addedListeners, before.addedListeners);
+  assert.equal(document.metrics.removedListeners, before.removedListeners);
+  assert.equal(rows()[98], movedRow);
+  assert.equal(movedRow.childNodes[1], movedList, 'the open branch kept its inner list');
+
+  start = performance.now();
+  component.destroy();
+  const destroyDuration = performance.now() - start;
+  assert.deepEqual(target.childNodes, []);
+  assert.equal(document.metrics.addedListeners, document.metrics.removedListeners, 'every inner-row listener was released');
+  t.diagnostic(`100 rows with nested branches and 500 inner rows mounted in ${mountDuration.toFixed(2)} ms; toggle all ${toggleDuration.toFixed(2)} ms; keyed reverse ${reverseDuration.toFixed(2)} ms; destroy ${destroyDuration.toFixed(2)} ms`);
+});
+
 test('hydration adopts delivered markup with zero DOM creation and exact reactive writes', async (t) => {
   const document = createInstrumentedDocument();
   // The hydratable module carries a second named export alongside the

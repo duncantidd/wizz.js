@@ -132,10 +132,13 @@ test('pins the current contract versions so bumps are deliberate', () => {
   // compiler 1.27.0 / syntax 1.7.0 / output 1.14.0: milestone 25 step 1,
   // components inside {#each} bodies (WIZZ-G004 retired) with per-row
   // ownership in create(), server rendering, and hydration.
+  // compiler 1.28.0 / syntax 1.8.0 / output 1.15.0: milestone 25 step 2,
+  // nested {#if}/{#each} in each bodies (WIZZ-G005 retired) and member-path
+  // collections, through one list emitter shared by create() and hydration.
   assert.deepEqual({ ...VERSIONS }, {
-    compiler: '1.27.0',
-    syntax: '1.7.0',
-    output: '1.14.0'
+    compiler: '1.28.0',
+    syntax: '1.8.0',
+    output: '1.15.0'
   });
 });
 
@@ -152,7 +155,7 @@ test('the version table is frozen so callers cannot mutate the contract', () => 
     'use strict';
     VERSIONS.syntax = '9.9.9';
   }, TypeError);
-  assert.equal(VERSIONS.syntax, '1.7.0');
+  assert.equal(VERSIONS.syntax, '1.8.0');
 });
 
 test('the compiler major version leads or matches every contract major version', () => {

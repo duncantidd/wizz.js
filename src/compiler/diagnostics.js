@@ -93,6 +93,9 @@ const CODES = Object.freeze({
     // Retired in syntax 1.7.0: each bodies accept component tags (milestone
     // 25). The code stays reserved and is never reused or thrown.
     componentInsideEach: 'WIZZ-G004',
+    // Retired in syntax 1.8.0: each bodies accept nested `{#if}` and
+    // `{#each}` blocks (milestone 25). The code stays reserved and is never
+    // reused or thrown.
     eachBodyUnsupported: 'WIZZ-G005',
     // Retired in syntax 1.5.0: each bodies accept `on:` directives (issue
     // #70). The code stays reserved and is never reused or thrown.

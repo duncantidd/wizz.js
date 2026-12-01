@@ -92,6 +92,8 @@ Wizz currently consists of a zero-dependency, build-time compiler written in Nod
 	  ├── codeBuilder.js            Indented source-code builder
 	  ├── attributePolicy.js        Shared dynamic-attribute policy: property names, boolean presence, null/undefined removal
 	  ├── blockScopes.js            Block ownership: reactive {#if} analysis, scope records, and the emitted __wizzIfBlock/__wizzDropScope/__wizzOn helpers
+	  ├── listScopes.js             {#each} code shared by create() and hydration: item records, nested {#if}/{#each} inside items
+	  ├── templateParts.js          on: directive and component-prop validation shared by every generator
 	  ├── domGenerator.js           Emits create() DOM construction function
 	  ├── updateGenerator.js        Emits update() and names the nodes it writes to (collectUpdateTargets)
 	  ├── assignmentInterceptor.js  Syntax-aware rewriter for reactive script mutations; also finds the mutations it leaves untracked
@@ -172,6 +174,8 @@ Wizz component source
 - `src/compiler/generator/serverGenerator.js` exports `generateServerComponent(payload, options)` and the shared `assertServerRenderable(payload, options)` surface gate.
 - `src/compiler/generator/attributePolicy.js` exports the dynamic-attribute policy every target shares: `attributeWriteSource()`, `attributeValueSource()`, `isBooleanAttribute()`, `needsAttributeHelper()`, and the emitted `__wizzAttr` helper.
 - `src/compiler/generator/hydrationGenerator.js` exports `generateHydrationFunction(templateAST)`, the `hydrateComponent()`/`hydrateRoot()` adoption-walk emitter.
+- `src/compiler/generator/listScopes.js` exports `createListEmitter()`, the list emitter `create()` and the hydration walk share for `{#each}` items and the blocks nested in them, plus its helpers (`describeList()`, `collectionRoot()`, `listDropSource()`, and the item component helpers).
+- `src/compiler/generator/templateParts.js` exports `eventListenerParts()` and `buildComponentPropsSource()`, the `on:` and prop validation every generator shares.
 - `test.js` demonstrates the complete pipeline and prints the generated module source.
 
 ## Validation

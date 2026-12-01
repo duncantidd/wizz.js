@@ -4,11 +4,11 @@ const { assertAuthorNames } = require('./reservedNames');
 const { CODES, compilerDiagnostic } = require('../diagnostics.js');
 const { findReactiveMutations } = require('./assignmentInterceptor');
 const { rewritePersistInitializers } = require('./persistInitializer');
-const { buildComponentPropsSource } = require('./domGenerator');
+const { buildComponentPropsSource } = require('./templateParts');
 const { scopeCss } = require('../analyzer/cssScanner.js');
 const { VERSIONS } = require('../version.js');
 const { isBooleanAttribute } = require('./attributePolicy');
-const { eachHasComponents, itemSliceKeySource } = require('./blockScopes');
+const { eachHasComponents, itemSliceKeySource, composeOrdinalSource } = require('./blockScopes');
 
 // Server half of the dynamic-attribute policy (see attributePolicy.js): an
 // expression yielding the serialized ` name="value"` fragment, or '' when the
@@ -70,8 +70,9 @@ function __wizzSerializeInitialState(state) {
  *
  * Both targets must agree on the surface, so these rules mirror the browser
  * generator exactly: `{#each}` bodies hold one root element (or component
- * tag) with no nested blocks (domGenerator's walkListNode restrictions;
- * their event directives are validated and never rendered), component tags take no children and no event
+ * tag), and nested `{#if}`/`{#each}` blocks inside it are gated like any
+ * other (listScopes' describeList; event directives are validated and never
+ * rendered), component tags take no children and no event
  * directives (buildComponentPropsSource), and event directives on regular
  * elements are validated with identical messages. Only the first root
  * element is rendered by both targets, so root-level nodes are not gated.
@@ -146,36 +147,18 @@ function assertServerRenderable(astPayload, options = {}) {
     }
   };
 
-  // Each bodies mirror the browser target's list-node restrictions exactly:
-  // one root element or component tag, Text/Expression/Element children only,
-  // and no nested blocks. Component tags inside items are held to the same
-  // rules as anywhere else (a vouched server build, no children, no `on:`).
-  // Event directives are client-only and validated like any other; the
-  // markup never carries them.
+  // Each bodies mirror the browser target's item shape: one root element or
+  // component tag. Everything inside the item, nested `{#if}`/`{#each}`
+  // blocks included, is gated by the same walk as the rest of the template:
+  // component tags need a vouched server build and take no children or
+  // `on:`, and event directives are client-only and validated like any
+  // other (the markup never carries them).
   const assertEachBody = (node) => {
     const contentNodes = node.children.filter((child) => child.type !== 'Text' || child.value.trim() !== '');
     if (contentNodes.length !== 1 || contentNodes[0].type !== 'Element') {
       throw compilerDiagnostic(CODES.generator.eachRootCount, `Each blocks must contain exactly one root element at ${where(node)}.`);
     }
-    const assertListNode = (listNode) => {
-      if (listNode.type === 'IfBlock' || listNode.type === 'EachBlock') {
-        throw compilerDiagnostic(CODES.generator.eachBodyUnsupported, `Each block bodies do not support '${listNode.type}' nodes yet at ${where(listNode)}.`);
-      }
-      if (listNode.type === 'Element') {
-        if (importedNames.has(listNode.name)) {
-          assertComponentTag(listNode);
-          return;
-        }
-        if (VOID_ELEMENTS.has(listNode.name.toLowerCase()) && listNode.children && listNode.children.length > 0) {
-          throw compilerDiagnostic(CODES.generator.voidWithChildren, `Void element <${listNode.name}> cannot have children at ${where(listNode)}.`);
-        }
-        for (const attribute of listNode.attributes || []) {
-          if (attribute.name.startsWith('on:')) assertEventDirective(attribute);
-        }
-        (listNode.children || []).forEach(assertListNode);
-      }
-    };
-    assertListNode(contentNodes[0]);
+    walk(contentNodes[0]);
   };
 
   const walk = (node) => {
@@ -386,10 +369,11 @@ function generateServerComponent(astPayload, options = {}) {
   // Position counter of the each item being emitted (null outside items).
   let itemOrdinal = null;
   let eachCounter = 0;
+  let listCounter = 0;
 
   function emitChildren(builder, children) {
     let previousWasTextLike = false;
-    for (const child of children) {
+    children.forEach((child) => {
       // Adjacent text-like children would merge into one DOM text node when
       // the browser parses the delivered markup, breaking the positional
       // childNodes targeting used by reactive updates. An empty comment
@@ -399,8 +383,12 @@ function generateServerComponent(astPayload, options = {}) {
         builder.add("__wizzParts.push('<!-- -->');");
       }
       emitNode(builder, child);
-      previousWasTextLike = isTextLike(child);
-    }
+      // An each block renders nothing when its collection is empty, so the
+      // text before it stays "previous" for the text after it, across any
+      // number of consecutive lists (the whitespace around a formatted
+      // `{#each}` is the common case). The marker above then separates them.
+      if (child.type !== 'EachBlock') previousWasTextLike = isTextLike(child);
+    });
   }
 
   function emitNode(builder, node) {
@@ -446,26 +434,35 @@ function generateServerComponent(astPayload, options = {}) {
     if (node.type === 'EachBlock') {
       // Only the single root of the body renders per item (the gate enforces
       // the same shape the browser target builds). Item roots are elements or
-      // component tags (which render one root element), so list items never
-      // introduce text adjacency.
+      // component tags (which render one root element), so items never
+      // introduce text adjacency (emitChildren separates the text around an
+      // empty list).
       const contentNodes = node.children.filter((child) => child.type !== 'Text' || child.value.trim() !== '');
+      // The collection is read before the loop binds the item: a nested list
+      // may reuse its row's name (`{#each item.cells as item}`), and
+      // `for (const item of item.cells)` would read the new binding in its
+      // temporal dead zone. The client reads it first too.
+      const items = `__wizzItems_${++listCounter}`;
+      builder.add(`const ${items} = ${node.collection};`);
       if (!eachHasComponents(node)) {
-        builder.add(`for (const ${node.item} of ${node.collection}) {`).indent();
+        builder.add(`for (const ${node.item} of ${items}) {`).indent();
         emitNode(builder, contentNodes[0]);
         builder.dedent().add('}');
-        return;
+      } else {
+        // Each row's children get their own state slice and head owner, keyed
+        // by the item's position within every enclosing list (see
+        // itemSliceKeySource). A nested list's counter is declared inside
+        // the outer row, so it restarts for every row.
+        const ordinal = `__wizzOrdinal_${++eachCounter}`;
+        builder.add(`let ${ordinal} = 0;`)
+          .add(`for (const ${node.item} of ${items}) {`).indent();
+        const outerOrdinal = itemOrdinal;
+        itemOrdinal = composeOrdinalSource(outerOrdinal, ordinal);
+        emitNode(builder, contentNodes[0]);
+        itemOrdinal = outerOrdinal;
+        builder.add(`${ordinal} += 1;`)
+          .dedent().add('}');
       }
-      // Each row's children get their own state slice and head owner, keyed
-      // by the item's position (see itemSliceKeySource).
-      const ordinal = `__wizzOrdinal_${++eachCounter}`;
-      builder.add(`let ${ordinal} = 0;`)
-        .add(`for (const ${node.item} of ${node.collection}) {`).indent();
-      const outerOrdinal = itemOrdinal;
-      itemOrdinal = ordinal;
-      emitNode(builder, contentNodes[0]);
-      itemOrdinal = outerOrdinal;
-      builder.add(`${ordinal} += 1;`)
-        .dedent().add('}');
       return;
     }
     // The renderable gate rejects every other node type before generation.
