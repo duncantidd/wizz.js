@@ -166,3 +166,19 @@ test('an author-written data-wizz-s attribute wins over the generated value', ()
   assert.equal(getAttribute(main, 'data-wizz-s').value, 'custom');
   assert.equal(getAttribute(main.children[0], 'data-wizz-s').value, payload.style.scope);
 });
+
+test('slot content is stamped and numbered as this component\'s own markup', () => {
+  const payload = parseComponent('<script>\nimport Card from "./Card.wizz";\nlet n = 0;\n</script><main><Card><p>{n}</p><Card><b>{n}</b></Card></Card><i>{n}</i></main><wizz:style>p { color: red; }</wizz:style>');
+  payload.style = { scope: 'sx', css: 'p { color: red; }' };
+  const main = assignNodeIds(analyzeDependencies(payload)).template.children.find((node) => node.type === 'Element');
+  const [outer, italic] = main.children;
+  const [paragraph, inner] = outer.children;
+  // Pre-order: the outer tag, then the tag inside its content.
+  assert.deepEqual([outer.componentId, inner.componentId], [1, 2]);
+  assert.equal(getAttribute(paragraph, 'data-wizz-id').value, '1');
+  assert.equal(getAttribute(inner.children[0], 'data-wizz-id').value, '2');
+  assert.equal(getAttribute(italic, 'data-wizz-id').value, '3');
+  // The parent's scope styles its slot content; component tags stay unstamped.
+  assert.equal(getAttribute(paragraph, 'data-wizz-s').value, 'sx');
+  assert.equal(outer.attributes.some((attribute) => attribute.name === 'data-wizz-s'), false);
+});

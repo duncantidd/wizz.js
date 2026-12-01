@@ -654,10 +654,10 @@ const TEMPLATE_LIMITS = Object.freeze([
   },
   {
     area: 'Component tags',
-    supported: 'Default `.wizz` imports rendered self-closing inside a native element or as an `{#each}` item (`<Card title={t} />`); attributes, including functions, pass as props.',
-    limit: 'No children (WIZZ-G008), no `on:` directives (WIZZ-G011), not at the template root (WIZZ-G010).',
-    failure: 'Compile error',
-    workaround: 'Pass callbacks as props (`onSelect={select}`) instead of `on:`. Wrap content in a native element inside the child instead of passing it as children.'
+    supported: 'Default `.wizz` imports rendered inside a native element or as an `{#each}` item (`<Card title={t} />`); attributes, including functions, pass as props. Content between `<Card>` and `</Card>` renders where the child places `<wizz:slot />`, in the parent\'s scope: it reads the parent\'s state, runs the parent\'s handlers, and updates with the parent. `<wizz:slot>fallback</wizz:slot>` renders when the parent passes nothing (whitespace counts as nothing).',
+    limit: 'One default slot per component: no named slots and no slot props (a second `<wizz:slot>` is WIZZ-P065, attributes on it WIZZ-P066), and no `<wizz:slot>` at the template root or inside an `{#each}` body (WIZZ-P067). Content passed to a child without a `<wizz:slot>` is not rendered. No `on:` directives on component tags (WIZZ-G011), and a component tag is not the template root (WIZZ-G010).',
+    failure: 'Compile error; content passed to a slot-less child: silent',
+    workaround: 'Pass callbacks as props (`onSelect={select}`) instead of `on:`. To hand the child more than one region, pass the extra pieces as props (strings or values), or split the child into components the parent composes.'
   }
 ].map((row) => Object.freeze(row)));
 
@@ -763,11 +763,16 @@ Directives:
 
 Components:
 - Import a component with a default import from a .wizz path and render it
-  self-closing inside a native element (<Counter />) or as an {#each} item
+  inside a native element (<Counter />) or as an {#each} item
   (<TodoItem todo={todo} onRemove={remove} />). Each row owns its own
   instance: destroyed with its item, kept (with its state) when a keyed item
-  moves. Imported component tags take no children or event directives;
-  attributes pass as props.
+  moves. Attributes pass as props; event directives are not allowed on
+  component tags.
+- Default slot: content between <Card> and </Card> renders where Card's
+  template places <wizz:slot />, compiled in the parent's scope (parent
+  state, handlers, and updates). <wizz:slot>fallback</wizz:slot> renders
+  when the parent passes no content. One slot per component, no attributes,
+  not at the template root or inside an {#each} body.
 
 Warnings (compile().warnings, build output, component_diagnostics records
 with severity "warning") never fail a compile.
