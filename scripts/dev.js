@@ -16,11 +16,29 @@ const {
   sendApiResult
 } = require('./apiRoutes');
 
-const MIME_TYPES = {
+// The same table as the node adapter host (NODE_ADAPTER_HOST_SOURCE in
+// build.js), so a static file in the output directory is served with the
+// same type in development and production. test/dev.test.js guards the two
+// against drift. Unlisted extensions fall back to application/octet-stream.
+const MIME_TYPES = Object.freeze({
   '.css': 'text/css; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8'
-};
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.ico': 'image/x-icon',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2'
+});
 
 // Monotonic per-process build counter backing each rebuild's module query.
 let moduleQuerySequence = 0;
@@ -610,6 +628,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  MIME_TYPES,
   RELOAD_ROUTE_PREFIX,
   RELOAD_SCRIPT,
   assertDocumentShell,
