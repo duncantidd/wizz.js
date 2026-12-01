@@ -11,6 +11,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added — Component Tags at the Template Root (milestone 25, step 4; compiler 1.29.1 → 1.30.0, syntax 1.9.0 → 1.10.0, output 1.16.0 → 1.17.0)
+
+#### Versions
+
+- Syntax minor: a component tag may be the template root. Output minor: a component-tag root's create() returns a placeholder root, and its destroy() leaves the root to the child (fresh) or the parent (nested adoption). Templates with an element root are byte-identical apart from the version banner. Compiler minor with them; `package.json` moves to 1.30.0 in lockstep.
+- **WIZZ-G010 is retired.** It stays in the catalog, reserved and never reused, and is no longer thrown.
+
+#### Added
+
+- A component's root may be another component (`<Layout title="Home">…</Layout>` as a whole page template). The child's root element is the component's root; the component owns no element. It works as a route, nested, in a branch, as an `{#each}` item, and in chains, and may forward its own slot (`<Layout><wizz:slot /></Layout>`).
+- Create path (`domGenerator.js`): the root tag's placeholder is not attached by create() but returned as the root. Its deferred mount reads the placeholder's parent (`__wizzRootHost`) when it runs, mounts the child before the placeholder, and removes it. mountComponent attaches the placeholder at the anchor and runs the mounts straight after, so the child's root lands at the anchor synchronously, which keyed rows rely on.
+- `destroy()` (`componentGenerator.js`): with a component-tag root it removes nothing on a fresh mount (the child removes its own root), the adopted root on a top-level adoption, and nothing on a nested adoption (the parent owns the root).
+- Hydration (`hydrationGenerator.js`): the walk checks only that a root node exists (`expected root <Layout>, found nothing`) and adopts the child on `__wizzRoot` once it passes, with slot content as `{ make, adopt }`. No ref is allocated for the root tag. A mismatch inside the child remounts inside the same root.
+- Server rendering (`serverGenerator.js`): the root renders through `emitComponentTag`, with state, head owner, style scopes, and slot like a nested tag. `assertServerRenderable` gates the root tag (vouched build, no `on:`) and its content like any other tag.
+
+#### Decided
+
+- A hydration mismatch inside a component's root does not replace the root: the child remounts inside it, as nested hydration always has, because parents hold the root node (item records, branch nodes, a root component's own root). Replacing it would leave those references stale. This answers the open design point recorded with step 1.
+- Scoped styles stay per component: a component whose root is a component tag styles the content it passes, never the child's root element.
+
+#### Tests
+
+- `domGenerator.test.js`: the root placeholder emission (unattached, returned, mounted from `__wizzRootHost`), reactive props and slot content at the root, and a simulated mount placing the child's root at the placeholder position before an anchor.
+- `hydrationGenerator.test.js`: root adoption on `__wizzRoot` with presence-only verification, no root ref, slot-content tags keeping their refs, and the destroy() root rule. `componentGenerator.test.js`: a non-hydratable root component never removes its placeholder root; native roots keep their removal. `serverGenerator.test.js`: root rendering with slot content, fallback, and state; the page's scope reaching only passed content; head order with a root child; the gate for an unvouched root, `on:` on it, and its content.
+- `test/hydration.test.js`, on a fresh mount and on adopted markup: a root component with the parent's slot content (exactly two text writes per parent change, the child dropping and rebuilding the content, destroy with no leaked listeners or instances); chained roots forwarding content through three modules with zero element creation on adoption; root components in a branch and as keyed rows (row state kept across a reverse, removal and branch closing destroying instances); a mismatch inside a root component remounting inside the same root node; and a missing delivery mounting fresh.
+- `scripts/mcpTools.test.js`: G010 cases become compile-success checks; `on:` and `bind:` on a root tag still fail (WIZZ-G011, WIZZ-P062); no limit row cites G010.
+
+#### Docs
+
+- README: a "Component roots" section covering each root contract, the component-tag sentence, and the template limits table (regenerated from `TEMPLATE_LIMITS`). The MCP `language_contract`, the generator README's runtime boundaries, the version notes, and ROADMAP step 4 describe the root contract and the mismatch decision.
+
 ### Fixed — XML Static Files Are Served as `application/xml` (dev server + node adapter; compiler 1.29.0 → 1.29.1 as a release bump, syntax 1.9.0 and output 1.16.0 unchanged)
 
 #### Fixed

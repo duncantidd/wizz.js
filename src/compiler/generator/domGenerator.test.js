@@ -858,3 +858,58 @@ test('slot content inside an each item gets an item-local maker and re-renders w
   assert.match(item, /Card\(__wizzMountParent, \{\}, __wizzNode_\d+, __wizzItemSlot_\d+\);/);
   assert.match(item, /row = __wizzItem;\n\s+if \(__wizzItemSlotScope_\d+\) for \(const __wizzSlotUpdate of __wizzItemSlotScope_\d+\.lists\) __wizzSlotUpdate\(null\);/);
 });
+
+// Milestone 25 step 4: a component tag at the template root.
+const rootTag = (attributes = [], children = []) => ({ type: 'Element', name: 'Card', componentId: 1, attributes, children });
+
+test('a root component tag is a placeholder root that the child replaces at mount', () => {
+  const source = generateCreateFunction({ type: 'Root', children: [rootTag()] }, [{ name: 'Card' }]);
+  // No enclosing element: the placeholder is never attached by create().
+  assert.doesNotMatch(source, /appendChild\(__wizzNode_1\)/);
+  assert.match(source, /__wizzChildMounts\.push\(\(\) => \{\n\s+const __wizzRootHost = __wizzNode_1\.parentNode;\n\s+__wizzChildren\.push\(Card\(__wizzRootHost, \{\}, __wizzNode_1\)\);\n\s+__wizzRootHost\.removeChild\(__wizzNode_1\);\n\s+\}\);/);
+  assert.match(source, /__wizzNode_1\.__wizzMountChildren = /);
+  assert.match(source, /return __wizzNode_1;/);
+});
+
+test('a root component tag keeps reactive props and slot content', () => {
+  const content = { type: 'Element', name: 'p', attributes: [], children: [{ type: 'Expression', value: 'count', dependencies: ['count'] }] };
+  const source = generateCreateFunction({
+    type: 'Root',
+    children: [rootTag([{ name: 'title', value: 'label', dynamic: true, dependencies: ['label'] }], [content])]
+  }, [{ name: 'Card' }]);
+  assert.match(source, /__wizzComponent_1 = Card\(__wizzRootHost, \{ "title": label \}, __wizzNode_1, \{ make: __wizzSlotMake_1 \}\);/);
+  assert.match(source, /__wizzLists\.push\(\(__wizzChanged\) => \{ if \(__wizzSlotScope_1\) for /);
+  assert.match(source, /function __wizzSlotMake_1\(__wizzParent, __wizzAnchor\) \{/);
+});
+
+test('a root component mounts in the placeholder position of whatever host received it', () => {
+  // A host with an anchor after it: the child root lands before the anchor,
+  // where mountComponent placed the placeholder, and the placeholder goes.
+  const nodes = [];
+  const host = {
+    childNodes: nodes,
+    insertBefore(node, anchor) { node.parentNode = host; nodes.splice(anchor ? nodes.indexOf(anchor) : nodes.length, 0, node); },
+    removeChild(node) { nodes.splice(nodes.indexOf(node), 1); node.parentNode = null; }
+  };
+  const document = { createTextNode: (value) => ({ nodeValue: value, parentNode: null }) };
+  const calls = [];
+  const Card = (parent, props, anchor) => {
+    const childRoot = { tag: 'section' };
+    parent.insertBefore(childRoot, anchor);
+    calls.push({ parent, props, anchor });
+    return { destroy() {} };
+  };
+  const create = new Function('document', 'Card', generateCreateFunction({ type: 'Root', children: [rootTag([{ name: 'title', value: 'x' }])] }, [{ name: 'Card' }]) + '\nreturn __wizzCreate;')(document, Card);
+  const anchor = { tag: 'after' };
+  host.insertBefore(anchor, null);
+  const placeholder = create({});
+  host.insertBefore(placeholder, anchor);
+  assert.equal(calls.length, 0, 'the child mounts with the deferred mounts, not in create()');
+  placeholder.__wizzMountChildren();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].parent, host);
+  assert.equal(calls[0].anchor, placeholder);
+  assert.deepEqual(calls[0].props, { title: 'x' });
+  assert.deepEqual(nodes.map((node) => node.tag), ['section', 'after'], 'the child root took the placeholder position');
+  assert.equal(placeholder.__wizzChildComponents.length, 1);
+});

@@ -250,7 +250,7 @@ test('language_contract documents the version triple, language surface, and diag
   const { text } = await registry.call('language_contract', {});
   // The literal triple is pinned deliberately: a version bump fails this
   // test until the contract text has been reviewed against the compiler.
-  assert.match(text, /compiler 1\.29\.1, syntax 1\.9\.0, output 1\.16\.0/);
+  assert.match(text, /compiler 1\.30\.0, syntax 1\.10\.0, output 1\.17\.0/);
   // Reviewed for 1.23.0 / output 1.13.0 (issues #69 and #73): the expression grammar, bindings, and G026 warnings.
   // Reviewed for 1.24.0: a CLI-only release (milestone 24, wizz init --sample/--bare); syntax and output are unchanged, so the contract text stands as is.
   // Reviewed for 1.25.0: --compact (milestone 23) and a script-lexer line-terminator fix; no component syntax or generated output change, so the contract text stands as is.
@@ -265,6 +265,9 @@ test('language_contract documents the version triple, language surface, and diag
   assert.match(text, /Default slot: content between <Card> and <\/Card> renders where Card's/);
   assert.doesNotMatch(text, /take no children/);
   // Reviewed for 1.29.1: a CLI-only patch (.xml static content type); syntax and output are unchanged, so the contract text stands as is.
+  // Reviewed for 1.30.0 (milestone 25 step 4): a component tag may be the template root.
+  assert.match(text, /exactly one root: a native element or a component tag/);
+  assert.match(text, /or as the template root\n  \(<Layout title="Home">\.\.\.<\/Layout>\)/);
   assert.match(text, /\(<TodoItem todo=\{todo\} onRemove=\{remove\} \/>\)/);
   assert.doesNotMatch(text, /do not support\n?\s*components/);
   assert.match(text, /warning WIZZ-G027/);
@@ -736,7 +739,8 @@ test('every documented compile-error limit fails with the code the table cites',
     ['slot attributes', component('let a = 1;', '<div><wizz:slot name="x" /></div>'), 'WIZZ-P066'],
     ['slot in each body', component('let xs = [];', '<ul>{#each xs as x}<li><wizz:slot /></li>{/each}</ul>'), 'WIZZ-P067'],
     ['component on:', component(imports, '<div><Card on:click={f} /></div>'), 'WIZZ-G011'],
-    ['component at root', component(imports, '<Card />'), 'WIZZ-G010'],
+    ['root component on:', component(imports, '<Card on:click={f} />'), 'WIZZ-G011'],
+    ['bind on root component', component("import Card from './Card.wizz';\n  let a = '';", '<Card bind:value={a} />'), 'WIZZ-P062'],
     // Bindings row.
     ['bind:group', component('let a = "";', '<main><input bind:group={a} /></main>'), 'WIZZ-P062'],
     ['bind in each body', component('let a = "";\n  let xs = [];', '<ul>{#each xs as x}<li><input bind:value={a} /></li>{/each}</ul>'), 'WIZZ-P062'],
@@ -755,6 +759,11 @@ test('every documented compile-error limit fails with the code the table cites',
   assert.equal(compileCode(component(imports, '<ul>{#each xs as x}<li><Card /></li>{/each}</ul>')), null);
   assert.equal(compileCode(component(imports, '<ul>{#each xs as x (x.id)}<Card item={x} onPick={f} />{/each}</ul>')), null);
   assert.ok(TEMPLATE_LIMITS.every((row) => !row.limit.includes('WIZZ-G004') && !row.failure.includes('WIZZ-G004')));
+  // Retired with milestone 25 step 4: a component tag may be the template
+  // root, with or without slot content, and no limit row cites G010.
+  assert.equal(compileCode(component(imports, '<Card />')), null);
+  assert.equal(compileCode(component(imports, '<Card title="x"><p>content</p></Card>')), null);
+  assert.ok(TEMPLATE_LIMITS.every((row) => !row.limit.includes('WIZZ-G010') && !row.failure.includes('WIZZ-G010')));
   // Retired with milestone 25 step 2: nested {#if}/{#each} inside each
   // bodies compile, member-path collections included, and no row cites G005.
   assert.equal(compileCode(component('let xs = [];', '<ul>{#each xs as x}<li>{#if x === 1}<b>a</b>{/if}</li>{/each}</ul>')), null);
