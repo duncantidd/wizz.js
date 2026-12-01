@@ -138,8 +138,10 @@ test('pins the current contract versions so bumps are deliberate', () => {
   // compiler 1.29.0 / syntax 1.9.0 / output 1.16.0: milestone 25 step 3,
   // the default slot (WIZZ-G008 retired; WIZZ-P065 to P067 added) and the
   // optional trailing slot argument on mountComponent and hydrateRoot.
+  // compiler 1.29.1: a CLI patch release (.xml static files served as
+  // application/xml); syntax and output unchanged.
   assert.deepEqual({ ...VERSIONS }, {
-    compiler: '1.29.0',
+    compiler: '1.29.1',
     syntax: '1.9.0',
     output: '1.16.0'
   });

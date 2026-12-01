@@ -1466,6 +1466,37 @@ test('the node adapter host serves the built project standalone', async (t) => {
   }
 });
 
+test('the node adapter host serves static files with their content type', async (t) => {
+  const projectDirectory = createTemporaryDirectory();
+  t.after(() => fs.rmSync(projectDirectory, { recursive: true, force: true }));
+  initProject(projectDirectory);
+  const distDirectory = path.join(projectDirectory, 'dist');
+  buildProject(path.join(projectDirectory, 'src'), distDirectory, { log() {}, error() {} }, { adapter: 'node' });
+
+  const sitemap = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://example.com/</loc></url></urlset>\n';
+  fs.writeFileSync(path.join(distDirectory, 'sitemap.xml'), sitemap);
+  fs.mkdirSync(path.join(distDirectory, 'feeds'));
+  fs.writeFileSync(path.join(distDirectory, 'feeds', 'atom.xml'), '<feed/>');
+  fs.writeFileSync(path.join(distDirectory, 'robots.txt'), 'User-agent: *\n');
+  fs.writeFileSync(path.join(distDirectory, 'data.bin'), 'raw');
+
+  const { child, port } = await startAdapterHost(t, distDirectory);
+  const url = `http://127.0.0.1:${port}`;
+  try {
+    const sitemapResponse = await fetch(`${url}/sitemap.xml`);
+    assert.equal(sitemapResponse.status, 200);
+    assert.equal(sitemapResponse.headers.get('content-type'), 'application/xml; charset=utf-8');
+    assert.equal(await sitemapResponse.text(), sitemap);
+    assert.equal((await fetch(`${url}/feeds/atom.xml`)).headers.get('content-type'), 'application/xml; charset=utf-8');
+    assert.equal((await fetch(`${url}/robots.txt`)).headers.get('content-type'), 'text/plain; charset=utf-8');
+    assert.equal((await fetch(`${url}/data.bin`)).headers.get('content-type'), 'application/octet-stream');
+    // A missing .xml file is a 404, never the document shell.
+    assert.equal((await fetch(`${url}/missing.xml`)).status, 404);
+  } finally {
+    child.kill();
+  }
+});
+
 test('the node adapter host fails fast with guidance instead of a stack trace', async (t) => {
   const projectDirectory = createTemporaryDirectory();
   t.after(() => fs.rmSync(projectDirectory, { recursive: true, force: true }));

@@ -11,6 +11,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed — XML Static Files Are Served as `application/xml` (dev server + node adapter; compiler 1.29.0 → 1.29.1 as a release bump, syntax 1.9.0 and output 1.16.0 unchanged)
+
+#### Fixed
+
+- The node adapter host (`wizz build --adapter node`, the `MIME_TYPES` table in `NODE_ADAPTER_HOST_SOURCE`, `build.js`) had no `.xml` entry, so a `dist/sitemap.xml` or feed was served as `application/octet-stream`. `.xml` now maps to `application/xml; charset=utf-8`. Found while adding a build-time sitemap to the documentation site.
+- The development server (`scripts/dev.js`) knew only `.css`, `.html`, and `.js`, so every other static file in the output directory (`.json`, `.svg`, `.txt`, images, fonts, `.xml`) was `application/octet-stream` in development while production typed it. Its table is now the adapter's, frozen and exported as `MIME_TYPES`. Lookups stay case-sensitive and unlisted extensions still fall back to `application/octet-stream`, as before.
+- Versions: compiler 1.29.0 → 1.29.1 as a patch release bump (milestone 24 set the precedent for CLI-only releases), with `package.json` in lockstep. Syntax 1.9.0 and output 1.16.0 are unchanged: neither file is part of the template language or the generated component code, so compiled modules differ only in their version banner. `scripts/mcpTools.test.js` pins the new triple, and the `language_contract` text was reviewed and stands as is.
+
+#### Tests
+
+- `test/dev.test.js`: a drift guard asserts the dev table equals the table parsed from `NODE_ADAPTER_HOST_SOURCE` (and is frozen), and a served-file test covers `.xml` at the root and in a subdirectory (byte for byte, with no reload script injected), `.txt`, `.svg`, an unlisted extension, an upper-case `.XML` (octet-stream), and a missing `.xml` (404, not the shell).
+- `build.test.js`: the built adapter host serves `.xml`, nested `.xml`, `.txt`, and an unlisted extension with the right types, and 404s a missing `.xml`. All three tests fail without the fix.
+
 ### Added — The Default Slot, `<wizz:slot>` (milestone 25, step 3; compiler 1.28.0 → 1.29.0, syntax 1.8.0 → 1.9.0, output 1.15.0 → 1.16.0)
 
 #### Versions
