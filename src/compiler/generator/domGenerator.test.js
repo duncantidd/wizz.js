@@ -341,7 +341,6 @@ test('an each list of components directly in a branch detaches only roots still 
 
 test('each-body component tags keep the component-tag rules', () => {
   const cases = [
-    [rowTag(undefined, { children: [{ type: 'Text', value: 'x' }] }), 'WIZZ-G008', /does not support children/],
     [rowTag([{ name: '__proto__', value: 'item', dynamic: true }]), 'WIZZ-G007', /cannot be used as a prop name/],
     [rowTag([{ name: 'on:click', value: 'go' }]), 'WIZZ-G011', /not supported on component <Row>/],
     [rowTag(undefined, { componentId: undefined }), 'WIZZ-G009', /missing its componentId/]
@@ -726,10 +725,8 @@ test('rejects children, event directives, and prototype keys on component tags',
     children: [{ type: 'Element', name: 'main', attributes: [], children: [componentNode] }]
   }, [{ name: 'Counter', source: './Counter.wizz' }]);
 
-  assert.throws(
-    generate({ type: 'Element', name: 'Counter', componentId: 1, attributes: [], children: [{ type: 'Text', value: 'x' }] }),
-    /Component <Counter> does not support children\./
-  );
+  // Children are slot content (milestone 25 step 3; WIZZ-G008 retired).
+  assert.doesNotThrow(generate({ type: 'Element', name: 'Counter', componentId: 1, attributes: [], children: [{ type: 'Text', value: 'x' }] }));
   assert.throws(
     generate({ type: 'Element', name: 'Counter', componentId: 1, attributes: [{ name: 'on:click', value: 'handle' }], children: [] }),
     /Event directive 'on:click' is not supported on component <Counter>/
@@ -813,4 +810,51 @@ test('each item creation and positional updates both go through the policy', () 
     assert.match(part, /__wizzAttr\(__wizzNode_\d+, "title", item\.note\);/);
     assert.match(part, /__wizzNode_\d+\.checked = item\.done;/);
   }
+});
+
+// Milestone 25 step 3: the default slot, create path. Compiled end to end so
+// the analyzer's ids and dependencies are real.
+const { compile: compileSlot } = require('../index.js');
+const slotImport = '<script>\nimport Card from "./Card.wizz";\nlet n = 0;\n</script>';
+
+test('slot content compiles to a factory-scope maker the child calls, with a holder for updates', () => {
+  const { source } = compileSlot(slotImport + '<main><Card><p>{n}</p></Card></main>', { filePath: 'Page.wizz' });
+  // The maker builds the content in this component's scope and records it.
+  assert.match(source, /let __wizzSlotScope_1 = null;\n\s+function __wizzSlotMake_1\(__wizzParent, __wizzAnchor\) \{/);
+  assert.match(source, /const __wizzScope = \{ lists: __wizzLists, drop: __wizzDrop, mounts: __wizzChildMounts, nodes: __wizzNodes \};\n\s+__wizzSlotScope_1 = __wizzScope;\n\s+__wizzDrop\.push\(\(\) => \{ if \(__wizzSlotScope_1 === __wizzScope\) __wizzSlotScope_1 = null; \}\);\n\s+return __wizzScope;/);
+  // Targets inside it are nulled when the child drops the content.
+  assert.match(source, /__wizzDrop\.push\(\(\) => \{ __wizzTarget_1 = null; \}\);/);
+  // The child receives { make } as its fourth argument.
+  assert.match(source, /Card\(__wizzNode_1, \{\}, __wizzNode_2, \{ make: __wizzSlotMake_1 \}\)/);
+  // This component's updates reach the content's nested blocks.
+  assert.match(source, /__wizzLists\.push\(\(__wizzChanged\) => \{ if \(__wizzSlotScope_1\) for \(const __wizzSlotUpdate of __wizzSlotScope_1\.lists\) __wizzSlotUpdate\(__wizzChanged\); \}\);/);
+  // Whitespace-only children are no content: the child shows its fallback.
+  const { source: blank } = compileSlot(slotImport + '<main><Card>\n  </Card></main>', { filePath: 'Page.wizz' });
+  assert.doesNotMatch(blank, /__wizzSlotMake/);
+});
+
+test('a <wizz:slot> opens the parent content or its fallback and drops it with the component', () => {
+  const { source } = compileSlot('<script>\nlet n = 0;\n</script><section><wizz:slot><b>{n}</b></wizz:slot></section>', { filePath: 'Card.wizz' });
+  assert.match(source, /export default function mountComponent\(__wizzHost, __wizzProps = \{\}, __wizzAnchor = null, __wizzSlot = null\) \{/);
+  assert.match(source, /const __wizzOwnSlot = __wizzSlot \? __wizzSlot\.make\(__wizzNode_1, __wizzSlotAnchor_2\) : __wizzSlotFallback_2\(__wizzNode_1, __wizzSlotAnchor_2\);/);
+  assert.match(source, /if \(__wizzOwnSlot\) __wizzChildMounts\.push\(\.\.\.__wizzOwnSlot\.mounts\);/);
+  assert.match(source, /__wizzLists\.push\(\(__wizzChanged\) => \{ if \(!__wizzSlot && __wizzOwnSlot\) for/);
+  assert.match(source, /__wizzDrop\.push\(\(__wizzDetach\) => \{ if \(__wizzOwnSlot\) __wizzDropScope\(__wizzOwnSlot, __wizzDetach \? __wizzNode_1 : null\); \}\);/);
+  assert.match(source, /function __wizzDropScope\(/);
+  // Without fallback content nothing renders when the parent passes none.
+  const { source: bare } = compileSlot('<section><wizz:slot /></section>', { filePath: 'Card.wizz' });
+  assert.match(bare, /const __wizzOwnSlot = __wizzSlot \? __wizzSlot\.make\(__wizzNode_1, __wizzSlotAnchor_2\) : null;/);
+  assert.doesNotMatch(bare, /__wizzSlotFallback/);
+  // A component without a slot keeps its three-argument signature.
+  const { source: plain } = compileSlot('<section>x</section>', { filePath: 'Plain.wizz' });
+  assert.match(plain, /mountComponent\(__wizzHost, __wizzProps = \{\}, __wizzAnchor = null\) \{/);
+});
+
+test('slot content inside an each item gets an item-local maker and re-renders with its row', () => {
+  const { source } = compileSlot('<script>\nimport Card from "./Card.wizz";\nlet rows = [];\n</script><ul>{#each rows as row (row.id)}<li><Card><b>{row.name}</b></Card></li>{/each}</ul>', { filePath: 'Rows.wizz' });
+  const item = source.slice(source.indexOf('function __wizzCreateItem_'), source.indexOf('function __wizzUpdateList_'));
+  assert.match(item, /let __wizzItemSlotScope_(\d+) = null;\n\s+function __wizzItemSlotMake_\1\(__wizzParent, __wizzAnchor\) \{/);
+  assert.match(item, /const __wizzItemSlot_\d+ = \{\n\s+make\(__wizzParent, __wizzAnchor\) \{/);
+  assert.match(item, /Card\(__wizzMountParent, \{\}, __wizzNode_\d+, __wizzItemSlot_\d+\);/);
+  assert.match(item, /row = __wizzItem;\n\s+if \(__wizzItemSlotScope_\d+\) for \(const __wizzSlotUpdate of __wizzItemSlotScope_\d+\.lists\) __wizzSlotUpdate\(null\);/);
 });

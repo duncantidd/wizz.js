@@ -343,6 +343,63 @@ test('benchmark fixture mounts and updates 1,000 keyed row components with exact
   t.diagnostic(`1,000 row components mounted in ${mountDuration.toFixed(2)} ms; relabel ${relabelDuration.toFixed(2)} ms; keyed reverse ${reverseDuration.toFixed(2)} ms; destroy ${destroyDuration.toFixed(2)} ms`);
 });
 
+test('benchmark fixture renders a 1,000-row list as slot content and updates it through the parent', (t) => {
+  // Milestone 25 step 3: a layout component renders the page's content at
+  // its <wizz:slot>. The content is the parent's markup, so a parent change
+  // writes exactly the nodes it touches, and nothing in the layout re-runs
+  // except its own prop.
+  const scheduled = [];
+  const flush = () => { while (scheduled.length > 0) scheduled.shift()(); };
+  const document = createInstrumentedDocument();
+  const mount = createNestedFixtureMounter('benchmark-slotted', 'benchmark-layout', 'Layout', document, (callback) => scheduled.push(callback));
+  let start = performance.now();
+  const { target, component } = mount();
+  const mountDuration = performance.now() - start;
+  const main = target.childNodes[0];
+  const [bump, relabel, section] = main.childNodes;
+  const [heading, body] = section.childNodes;
+  const list = body.childNodes.find((node) => node.name === 'ul');
+
+  // main, two buttons; section, h2, div; the slot's p and ul; 1,000 li.
+  assert.equal(document.metrics.elements, 3 + 3 + 2 + 1000);
+  assert.equal(document.metrics.addedListeners, 3);
+  assert.equal(list.childNodes.filter((node) => node.name === 'li').length, 1000);
+  assert.equal(document.metrics.queries, 0);
+  assert.equal(heading.childNodes[0].nodeValue, 'Page 0');
+
+  // One parent change: the slot's text and the layout's prop, nothing else.
+  let before = { ...document.metrics };
+  start = performance.now();
+  bump.dispatchEvent('click');
+  flush();
+  const bumpDuration = performance.now() - start;
+  assert.equal(document.metrics.textWrites - before.textWrites, 2);
+  assert.equal(heading.childNodes[0].nodeValue, 'Page 1');
+  assert.equal(body.childNodes[0].childNodes[0].nodeValue, '1');
+  assert.equal(document.metrics.elements, before.elements);
+
+  // The slot's list updates through the parent like any list of its own.
+  before = { ...document.metrics };
+  start = performance.now();
+  relabel.dispatchEvent('click');
+  flush();
+  const relabelDuration = performance.now() - start;
+  assert.equal(document.metrics.elements, before.elements);
+  assert.equal(list.childNodes[10].childNodes[0].nodeValue, 'Row 10!');
+
+  // A listener inside the content runs the parent's handler.
+  body.childNodes[0].dispatchEvent('click');
+  flush();
+  assert.equal(body.childNodes[0].childNodes[0].nodeValue, '2');
+
+  start = performance.now();
+  component.destroy();
+  const destroyDuration = performance.now() - start;
+  assert.deepEqual(target.childNodes, []);
+  assert.equal(document.metrics.addedListeners, document.metrics.removedListeners, 'every listener was released');
+  t.diagnostic(`1,000-row slot content mounted in ${mountDuration.toFixed(2)} ms; parent update ${bumpDuration.toFixed(2)} ms; list relabel ${relabelDuration.toFixed(2)} ms; destroy ${destroyDuration.toFixed(2)} ms`);
+});
+
 test('benchmark fixture switches 100 row branches holding 1,000 inner rows with exact costs', (t) => {
   // Milestone 25 step 2: every row owns an {#if} whose branch holds an
   // inner keyed list with listeners. The counts pin that a branch builds and

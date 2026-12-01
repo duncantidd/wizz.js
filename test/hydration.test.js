@@ -2520,3 +2520,322 @@ for (const [mode, mount] of Object.entries(mountBothWays)) {
     assert.deepEqual(target.childNodes, []);
   });
 }
+
+// Milestone 25 step 3: the default slot. The child module (Counter.wizz in
+// this harness) places <wizz:slot> inside its own {#if}, so the child can
+// drop and rebuild the parent's content; every behavior runs on a fresh
+// mount and on adopted server markup.
+const slotChildSource = '<script>\n  export let title = "t";\n  let open = true;\n  function toggle() { open = !open; }\n'
+  + '  onDestroy(() => { globalThis.__wizzTestRowsDestroyed += 1; });\n</script>\n'
+  + '<section><h2 on:click={toggle}>{title}</h2>{#if open}<div><wizz:slot><i>empty</i></wizz:slot></div>{/if}</section>';
+const slotParentSource = (body, extraScript = '') => '<script>\nimport Counter from "./Counter.wizz";\n'
+  + 'let count = 0;\nlet items = [1, 2];\n'
+  + 'function bump() { count += 1; }\nfunction grow() { items = [...items, items.length + 1]; }\n'
+  + extraScript
+  + '</script>'
+  + `<main on:keydown={grow}>${body}</main>`;
+const sectionOutline = (target, index = 0) => outline(elementsNamed(target, 'section')[index]);
+
+for (const [mode, mount] of Object.entries(mountBothWays)) {
+  test(`${mode}: slot content renders in the child, in the parent's scope`, async (t) => {
+    countRowDestroys(t);
+    const source = slotParentSource('<Counter title={"n" + count}><p on:click={bump}>count {count}</p>{#if count > 1}<b>big</b>{/if}<ul>{#each items as x}<li>{x}</li>{/each}</ul></Counter>');
+    const { target, component, document } = await mount(t, source, slotChildSource);
+    const main = target.childNodes[0];
+    const rendered = (count, big, items) => `section[h2["n${count}"] div[p["count " "${count}"] ${big ? 'b["big"] ' : ''}"" ul[${[...items.map((item) => `li["${item}"]`), '""'].join(' ')}] ""] ""]`;
+    assert.equal(sectionOutline(target), rendered(0, false, [1, 2]));
+    // main, h2, and the slot's p.
+    assert.equal(liveListeners(document), 3);
+
+    // The parent's handler, state, update path, and blocks drive the content.
+    const paragraph = elementsNamed(target, 'p')[0];
+    await fireEvent(paragraph);
+    assert.equal(sectionOutline(target), rendered(1, false, [1, 2]));
+    await fireEvent(paragraph);
+    assert.equal(sectionOutline(target), rendered(2, true, [1, 2]));
+    await fireEvent(main, 'keydown');
+    assert.equal(sectionOutline(target), rendered(2, true, [1, 2, 3]));
+    assert.equal(elementsNamed(target, 'p')[0], paragraph, 'content updates in place');
+
+    // The child drops the content with its branch and rebuilds it from the
+    // parent's current state; the rebuilt content is live.
+    const toggle = elementsNamed(target, 'h2')[0];
+    await fireEvent(toggle);
+    assert.equal(sectionOutline(target), 'section[h2["n2"] ""]');
+    assert.equal(paragraph.listeners.click, undefined, 'the dropped content released its listener');
+    assert.equal(liveListeners(document), 2);
+    await fireEvent(toggle);
+    assert.equal(sectionOutline(target), rendered(2, true, [1, 2, 3]));
+    await fireEvent(elementsNamed(target, 'p')[0]);
+    assert.equal(sectionOutline(target), rendered(3, true, [1, 2, 3]));
+
+    component.destroy();
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 1);
+    assert.equal(liveListeners(document), 0);
+    assert.deepEqual(target.childNodes, []);
+  });
+
+  test(`${mode}: a child shows its fallback when the parent passes no content`, async (t) => {
+    for (const body of ['<Counter />', '<Counter>\n  </Counter>']) {
+      const { target, component } = await mount(t, slotParentSource(body), slotChildSource);
+      assert.equal(sectionOutline(target), 'section[h2["t"] div[i["empty"] ""] ""]', JSON.stringify(body));
+      component.destroy();
+    }
+  });
+
+  test(`${mode}: slot content holds components, including a slotted one`, async (t) => {
+    countRowDestroys(t);
+    const source = slotParentSource('<Counter title="outer"><span>{count}</span><Counter title={"inner" + count}><em on:click={bump}>deep {count}</em></Counter></Counter>');
+    const { target, component, document } = await mount(t, source, slotChildSource);
+    assert.equal(sectionOutline(target), 'section[h2["outer"] div[span["0"] section[h2["inner0"] div[em["deep " "0"] ""] ""] ""] ""]');
+    await fireEvent(elementsNamed(target, 'em')[0]);
+    assert.equal(sectionOutline(target), 'section[h2["outer"] div[span["1"] section[h2["inner1"] div[em["deep " "1"] ""] ""] ""] ""]');
+    // Closing the outer child's branch destroys the inner child in the content.
+    await fireEvent(elementsNamed(target, 'h2')[0]);
+    assert.equal(sectionOutline(target), 'section[h2["outer"] ""]');
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 1);
+    assert.equal(liveListeners(document), 2, 'main and the outer h2');
+    component.destroy();
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 2);
+    assert.equal(liveListeners(document), 0);
+  });
+
+  test(`${mode}: slot content inside each rows follows its row`, async (t) => {
+    countRowDestroys(t);
+    const source = slotParentSource(
+      '<ul>{#each rows as row (row.id)}<li><Counter title={row.name}><b on:click={() => pick(row.id)}>{row.name}{#if row.id === picked}!{/if}</b></Counter></li>{/each}</ul>',
+      'let picked = 0;\nlet rows = [{ id: 1, name: "a" }, { id: 2, name: "b" }];\n'
+        + 'function pick(id) { picked = id; rows = rows.map((row) => (row.id === id ? { id, name: row.name + "*" } : row)); }\n'
+        + 'function drop() { rows = rows.slice(1); }\n'
+    ).replace('<main on:keydown={grow}>', '<main on:keydown={grow} on:keyup={drop}>');
+    const { target, component, document } = await mount(t, source, slotChildSource);
+    const rowsOutline = () => elementsNamed(target, 'b').map(outline);
+    assert.deepEqual(rowsOutline(), ['b["a" ""]', 'b["b" ""]']);
+    await fireEvent(elementsNamed(target, 'b')[1]);
+    assert.deepEqual(rowsOutline(), ['b["a" ""]', 'b["b*" "!" ""]']);
+    assert.deepEqual(elementsNamed(target, 'h2').map(textOf), ['a', 'b*']);
+    await fireEvent(target.childNodes[0], 'keyup');
+    assert.deepEqual(rowsOutline(), ['b["b*" "!" ""]']);
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 1);
+    component.destroy();
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 2);
+    assert.equal(liveListeners(document), 0);
+    assert.deepEqual(target.childNodes, []);
+  });
+}
+
+test('hydration adopts slot content inside the child without recreating it', async (t) => {
+  const source = slotParentSource('<Counter title={"n" + count}><p on:click={bump}>count {count}</p><ul>{#each items as x}<li>{x}</li>{/each}</ul></Counter>');
+  const modules = await loadNestedModules(t, source, slotChildSource);
+  const { html, state } = modules.render();
+  // The content renders between markers inside the child's markup.
+  assert.match(html, /<div><!-- --><p data-wizz-id="\d+">count <!-- -->0<\/p><ul>.*<\/ul><!-- --><\/div>/);
+  const target = deliverMarkup(modules.document, html);
+  const delivered = ['section', 'p', 'li'].map((name) => elementsNamed(target, name));
+  const component = modules.clientModule.hydrateComponent(target, {}, state);
+  assert.deepEqual(modules.warnings, []);
+  assert.equal(modules.document.metrics.elements, modules.metricsBefore.elements, 'adoption creates no elements');
+  assert.deepEqual(['section', 'p', 'li'].map((name) => elementsNamed(target, name)), delivered);
+  await fireEvent(elementsNamed(target, 'p')[0]);
+  assert.equal(outline(elementsNamed(target, 'p')[0]), 'p["count " "1"]');
+  assert.equal(textOf(elementsNamed(target, 'h2')[0]), 'n1');
+  await fireEvent(target.childNodes[0], 'keydown');
+  assert.deepEqual(elementsNamed(target, 'li').map(textOf), ['1', '2', '3']);
+  component.destroy();
+  assert.equal(liveListeners(modules.document), 0);
+  assert.deepEqual(target.childNodes, []);
+});
+
+test('components in slot content keep the parent\'s state keys and adopt their slices', async (t) => {
+  const source = slotParentSource('<Counter title="outer"><Counter title="inner">deep</Counter></Counter>');
+  const modules = await loadNestedModules(t, source, slotChildSource);
+  const { html, state } = modules.render();
+  assert.deepEqual(Object.keys(state.__wizz.components).sort(), ['1', '2']);
+  // Deliver the inner child closed, consistently in markup and state.
+  state.__wizz.components['2'].open = false;
+  const tampered = html.replace(/(<h2[^>]*>inner<\/h2>)<!-- --><div><!-- -->deep<!-- --><\/div><!-- -->/, '$1<!-- --><!-- -->');
+  assert.notEqual(tampered, html);
+  const target = deliverMarkup(modules.document, tampered);
+  const component = modules.clientModule.hydrateComponent(target, {}, state);
+  assert.deepEqual(modules.warnings, []);
+  assert.equal(sectionOutline(target), 'section[h2["outer"] div[section[h2["inner"] ""] ""] ""]', 'the inner child read its own slice');
+  await fireEvent(elementsNamed(target, 'h2')[1]);
+  assert.equal(sectionOutline(target), 'section[h2["outer"] div[section[h2["inner"] div["deep" ""] ""] ""] ""]');
+  component.destroy();
+  assert.equal(liveListeners(modules.document), 0);
+});
+
+test('a mismatch inside slot content remounts inside the child and keeps the content live', async (t) => {
+  countRowDestroys(t);
+  const source = slotParentSource('<Counter title="x"><p on:click={bump}>count {count}</p></Counter><footer>{count}</footer>');
+  const modules = await loadNestedModules(t, source, slotChildSource);
+  const { html, state } = modules.render();
+  const tampered = html.replace('>count <!-- -->0</p>', '>tampered</p>');
+  assert.notEqual(tampered, html);
+  const target = deliverMarkup(modules.document, tampered);
+  const footer = elementsNamed(target, 'footer')[0];
+  const component = modules.clientModule.hydrateComponent(target, {}, state);
+  assert.equal(modules.warnings.length, 1, 'one warning, from the child');
+  assert.match(modules.warnings[0], /slot content in <div> did not match/);
+  // The parent kept its adopted nodes; the child remounted inside its root.
+  assert.equal(elementsNamed(target, 'footer')[0], footer);
+  assert.equal(elementsNamed(target, 'p').length, 1);
+  await fireEvent(elementsNamed(target, 'p')[0]);
+  assert.equal(outline(elementsNamed(target, 'p')[0]), 'p["count " "1"]');
+  assert.equal(textOf(footer), '1');
+  component.destroy();
+  assert.equal(liveListeners(modules.document), 0);
+  assert.deepEqual(target.childNodes, []);
+});
+
+// A component may forward its own slot into a child's content: Page passes
+// content to Middle, whose template places <wizz:slot /> inside the content
+// it passes to Counter. Three modules, so the two-level loader is not enough.
+async function loadForwardingModules(t, pageSource, middleSource, leafSource) {
+  const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'wizz-slot-forwarding-'));
+  t.after(() => fs.rmSync(projectDirectory, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(projectDirectory, 'package.json'), '{"type":"module"}');
+  const build = (name, source, gate) => {
+    const filePath = path.join(projectDirectory, `${name}.wizz`);
+    fs.writeFileSync(path.join(projectDirectory, `${name}.server.js`), compileServer(source, { filePath, componentServerRenderable: gate }).source);
+    fs.writeFileSync(path.join(projectDirectory, `${name}.js`), compile(source, { filePath, componentServerRenderable: gate }).source);
+    fs.writeFileSync(path.join(projectDirectory, `${name}.hydrate.js`), compile(source, { filePath, hydratable: true, componentServerRenderable: gate }).source);
+  };
+  build('Counter', leafSource, {});
+  build('Middle', middleSource, { Counter: true });
+  build('Page', pageSource, { Middle: true });
+  const bust = `?test=${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const url = (file) => `${pathToFileURL(path.join(projectDirectory, file)).href}${bust}`;
+  const serverModule = await import(url('Page.server.js'));
+  const document = createEnhancedDocument();
+  const originalDocument = global.document;
+  global.document = document;
+  t.after(() => { global.document = originalDocument; });
+  const hydrateModule = await import(url('Page.hydrate.js'));
+  const freshModule = await import(url('Page.js'));
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(message);
+  t.after(() => { console.warn = originalWarn; });
+  return { document, serverModule, hydrateModule, freshModule, warnings };
+}
+
+const forwardingSources = {
+  page: '<script>\nimport Middle from "./Middle.wizz";\nlet count = 0;\nfunction bump() { count += 1; }\n</script><main><Middle><b on:click={bump}>{count}</b></Middle></main>',
+  middle: '<script>\nimport Counter from "./Counter.wizz";\n</script><article><Counter title="m"><wizz:slot><i>middle fallback</i></wizz:slot></Counter></article>'
+};
+
+for (const mode of ['fresh mount', 'hydration']) {
+  test(`${mode}: a forwarded slot renders the outer parent's content two levels down`, async (t) => {
+    const modules = await loadForwardingModules(t, forwardingSources.page, forwardingSources.middle, slotChildSource);
+    let target;
+    let component;
+    if (mode === 'hydration') {
+      const { html, state } = modules.serverModule.renderComponent();
+      assert.match(html, /<b data-wizz-id="\d+">0<\/b>/);
+      target = deliverMarkup(modules.document, html);
+      const elementsBefore = modules.document.metrics.elements;
+      component = modules.hydrateModule.hydrateComponent(target, {}, state);
+      assert.deepEqual(modules.warnings, []);
+      assert.equal(modules.document.metrics.elements, elementsBefore, 'adoption creates no elements');
+    } else {
+      target = modules.document.makeElement('div');
+      component = modules.freshModule.default(target);
+    }
+    assert.equal(outline(target.childNodes[0]), 'main[article[section[h2["m"] div[b["0"] "" ""] ""]]]');
+    await fireEvent(elementsNamed(target, 'b')[0]);
+    assert.equal(outline(target.childNodes[0]), 'main[article[section[h2["m"] div[b["1"] "" ""] ""]]]');
+    // The leaf drops and rebuilds the forwarded content; it stays live.
+    await fireEvent(elementsNamed(target, 'h2')[0]);
+    assert.equal(outline(target.childNodes[0]), 'main[article[section[h2["m"] ""]]]');
+    await fireEvent(elementsNamed(target, 'h2')[0]);
+    await fireEvent(elementsNamed(target, 'b')[0]);
+    assert.equal(outline(target.childNodes[0]), 'main[article[section[h2["m"] div[b["2"] "" ""] ""]]]');
+    component.destroy();
+    assert.equal(liveListeners(modules.document), 0);
+    assert.deepEqual(target.childNodes, []);
+  });
+}
+
+for (const [mode, mount] of Object.entries(mountBothWays)) {
+  test(`${mode}: a slot directly in the child's branch leaves with the branch`, async (t) => {
+    // No wrapper element: the content's own nodes are the branch's top
+    // level, so closing the branch must remove them one by one.
+    const child = '<script>\n  let open = true;\n  function toggle() { open = !open; }\n</script>\n<section><h2 on:click={toggle}>t</h2>{#if open}<wizz:slot />{/if}<hr /></section>';
+    const source = slotParentSource('<Counter>text {count}<b on:click={bump}>b</b><Counter>inner</Counter></Counter>');
+    const { target, component, document } = await mount(t, source, child);
+    const open = 'section[h2["t"] "text " "0" b["b"] section[h2["t"] "inner" "" "" hr[]] "" "" hr[]]';
+    assert.equal(sectionOutline(target), open);
+    await fireEvent(elementsNamed(target, 'b')[0]);
+    assert.equal(sectionOutline(target), open.replace('"0"', '"1"'));
+    await fireEvent(elementsNamed(target, 'h2')[0]);
+    assert.equal(sectionOutline(target), 'section[h2["t"] "" hr[]]');
+    assert.equal(liveListeners(document), 2, 'main and the outer h2');
+    await fireEvent(elementsNamed(target, 'h2')[0]);
+    assert.equal(sectionOutline(target), open.replace('"0"', '"1"'));
+    component.destroy();
+    assert.equal(liveListeners(document), 0);
+    assert.deepEqual(target.childNodes, []);
+  });
+}
+
+// Review of milestone 25 step 3.
+for (const mode of ['fresh mount', 'hydration']) {
+  test(`${mode}: an imported component inside a slot fallback renders and hydrates`, async (t) => {
+    countRowDestroys(t);
+    // Middle renders Counter only inside its fallback; Page passes nothing.
+    const page = '<script>\nimport Middle from "./Middle.wizz";\n</script><main><Middle /></main>';
+    const middle = '<script>\nimport Counter from "./Counter.wizz";\n</script><article><wizz:slot><Counter title="fallback">x</Counter></wizz:slot></article>';
+    const modules = await loadForwardingModules(t, page, middle, slotChildSource);
+    let target;
+    let component;
+    if (mode === 'hydration') {
+      const { html, state } = modules.serverModule.renderComponent();
+      target = deliverMarkup(modules.document, html);
+      const elementsBefore = modules.document.metrics.elements;
+      component = modules.hydrateModule.hydrateComponent(target, {}, state);
+      assert.deepEqual(modules.warnings, []);
+      assert.equal(modules.document.metrics.elements, elementsBefore, 'adoption creates no elements');
+    } else {
+      target = modules.document.makeElement('div');
+      component = modules.freshModule.default(target);
+    }
+    assert.equal(outline(target.childNodes[0]), 'main[article[section[h2["fallback"] div["x" ""] ""] ""]]');
+    await fireEvent(elementsNamed(target, 'h2')[0]);
+    assert.equal(outline(target.childNodes[0]), 'main[article[section[h2["fallback"] ""] ""]]');
+    component.destroy();
+    assert.equal(globalThis.__wizzTestRowsDestroyed, 1, 'the fallback child was destroyed');
+    assert.equal(liveListeners(modules.document), 0);
+    assert.deepEqual(target.childNodes, []);
+  });
+}
+
+test('a discarded slot adoption leaves no parent target bound to the discarded nodes', async (t) => {
+  // The child renders its slot only when `window` is undefined: open on the
+  // server, closed in the browser's fresh remount. A mismatch after the
+  // content adopted makes the child discard the adoption and remount
+  // without calling the parent's make, so only the deferred capture keeps
+  // the parent's target off the discarded text node.
+  const child = '<script>\n  let open = typeof window === "undefined";\n</script>\n<section>{#if open}<div><wizz:slot /></div>{/if}<h2>end</h2></section>';
+  const source = slotParentSource('<Counter><p>{count}</p></Counter><footer on:click={bump}>{count}</footer>');
+  const modules = await loadNestedModules(t, source, child);
+  const { html, state } = modules.render();
+  assert.match(html, /<p data-wizz-id="\d+">0<\/p>/);
+  const tampered = html.replace('<h2>end</h2>', '<h2>tampered</h2>');
+  assert.notEqual(tampered, html);
+  const originalWindow = global.window;
+  global.window = {};
+  t.after(() => { global.window = originalWindow; });
+  const target = deliverMarkup(modules.document, tampered);
+  const deliveredText = elementsNamed(target, 'p')[0].childNodes[0];
+  const component = modules.clientModule.hydrateComponent(target, {}, state);
+  assert.equal(modules.warnings.length, 1);
+  assert.equal(elementsNamed(target, 'p').length, 0, 'the remounted child keeps its slot closed');
+  const writesBefore = modules.document.metrics.textWrites;
+  await fireEvent(elementsNamed(target, 'footer')[0]);
+  assert.equal(textOf(elementsNamed(target, 'footer')[0]), '1');
+  assert.equal(modules.document.metrics.textWrites - writesBefore, 1, 'only the footer is written');
+  assert.equal(deliveredText.nodeValue, '0', 'the discarded node was never written');
+  component.destroy();
+  assert.equal(liveListeners(modules.document), 0);
+});

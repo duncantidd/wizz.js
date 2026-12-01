@@ -1,0 +1,5 @@
+<script>
+  export let title = '';
+</script>
+
+<section><h2>{title}</h2><div><wizz:slot><p>empty</p></wizz:slot></div></section>

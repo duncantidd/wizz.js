@@ -4,7 +4,7 @@ const { CODES, compilerDiagnostic } = require('../diagnostics.js');
 const { attributeWriteSource } = require('./attributePolicy');
 const { analyzeBlocks, isEventAttribute, isReactiveIf, makerName, ifRecheckSource } = require('./blockScopes');
 const { eventListenerParts, buildComponentPropsSource } = require('./templateParts');
-const { createListEmitter, collectionRoot, listDropSource, itemComponentParts, itemComponentMountLines, removeRecordSource } = require('./listScopes');
+const { createListEmitter, collectionRoot, listDropSource, itemComponentParts, itemComponentMountLines, removeRecordSource, hasSlotContent } = require('./listScopes');
 
 /**
  * Collects the factory-scope reference variable names for component tags that
@@ -91,12 +91,17 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
     if (track) builder.add(`__wizzNodes.push(${varName});`);
   }
 
-  function emitMaker(id, key, children) {
+  // Emits a factory-scope maker for a branch, a slot's fallback, or slot
+  // content passed to a child. With `holder`, the maker also records the
+  // scope it built in that factory-scope variable (cleared when the scope
+  // drops), so this component's updates can reach slot content that a child
+  // created and owns.
+  function emitMaker(name, children, holder = null) {
     const outerBuilder = builder;
     const outerScope = scope;
     builder = new CodeBuilder();
     scope = { targets: [] };
-    const name = makerName(id, key);
+    if (holder) builder.add(`let ${holder} = null;`);
     builder.add(`function ${name}(__wizzParent, __wizzAnchor) {`)
       .indent()
       .add('const __wizzLists = [];')
@@ -108,9 +113,15 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
       // update() guards its writes on these, so a dropped branch is skipped.
       builder.add(`__wizzDrop.push(() => { ${scope.targets.join(' = ')} = null; });`);
     }
-    builder.add('return { lists: __wizzLists, drop: __wizzDrop, mounts: __wizzChildMounts, nodes: __wizzNodes };')
-      .dedent()
-      .add('}');
+    if (holder) {
+      builder.add('const __wizzScope = { lists: __wizzLists, drop: __wizzDrop, mounts: __wizzChildMounts, nodes: __wizzNodes };')
+        .add(`${holder} = __wizzScope;`)
+        .add(`__wizzDrop.push(() => { if (${holder} === __wizzScope) ${holder} = null; });`)
+        .add('return __wizzScope;');
+    } else {
+      builder.add('return { lists: __wizzLists, drop: __wizzDrop, mounts: __wizzChildMounts, nodes: __wizzNodes };');
+    }
+    builder.dedent().add('}');
     makerSources.push(builder.generate());
     builder = outerBuilder;
     scope = outerScope;
@@ -136,6 +147,25 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
       if (drop) builder.add(`__wizzDrop.push(${drop});`);
       return null;
     }
+    if (node.type === 'Slot') {
+      // The component's one <wizz:slot>: the parent's content when the
+      // parent passed some (`__wizzSlot.make`), otherwise the fallback
+      // children, built by a maker of this component. Either way the result
+      // is a scope record this component owns: its child mounts wait with
+      // this scope's, and the scope drops with it.
+      const id = ++nodeCounter;
+      const anchorName = `__wizzSlotAnchor_${id}`;
+      builder.add(`const ${anchorName} = document.createTextNode("");`);
+      attach(parentVarName, anchorName, top);
+      const fallback = hasSlotContent(node) ? emitMaker(`__wizzSlotFallback_${id}`, node.children) : null;
+      builder.add(`const __wizzOwnSlot = __wizzSlot ? __wizzSlot.make(${parentVarName}, ${anchorName}) : ${fallback ? `${fallback}(${parentVarName}, ${anchorName})` : 'null'};`)
+        .add('if (__wizzOwnSlot) __wizzChildMounts.push(...__wizzOwnSlot.mounts);');
+      // Parent content updates through the parent; the fallback is this
+      // component's own markup and follows its updates.
+      if (fallback) builder.add('__wizzLists.push((__wizzChanged) => { if (!__wizzSlot && __wizzOwnSlot) for (const __wizzSlotUpdate of __wizzOwnSlot.lists) __wizzSlotUpdate(__wizzChanged); });');
+      builder.add(`__wizzDrop.push((__wizzDetach) => { if (__wizzOwnSlot) __wizzDropScope(__wizzOwnSlot, __wizzDetach ? ${parentVarName} : null); });`);
+      return null;
+    }
     if (node.type === 'IfBlock') {
       if (isReactiveIf(node)) {
         // The anchor marks the block's position; branch nodes always sit in
@@ -145,8 +175,8 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
         const blockName = `__wizzIf_${id}`;
         builder.add(`const ${anchorName} = document.createTextNode("");`);
         attach(parentVarName, anchorName, top);
-        const consequentMaker = emitMaker(id, 1, node.consequent || []);
-        const alternateMaker = node.alternate ? emitMaker(id, 0, node.alternate) : 'null';
+        const consequentMaker = emitMaker(makerName(id, 1), node.consequent || []);
+        const alternateMaker = node.alternate ? emitMaker(makerName(id, 0), node.alternate) : 'null';
         builder.add(`const ${blockName} = __wizzIfBlock(${parentVarName}, ${anchorName}, () => (${node.test}), [${alternateMaker}, ${consequentMaker}], -1, null);`)
           // Child mounts are deferred with the rest of this scope's.
           .add(`${blockName}.sync({}, true, __wizzChildMounts);`)
@@ -176,11 +206,21 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
         if (!parentVarName) {
           throw compilerDiagnostic(CODES.generator.componentOutsideElement, `Component <${node.name}> must be nested inside an element.`);
         }
-        if (node.children.length > 0) {
-          throw compilerDiagnostic(CODES.generator.componentChildrenUnsupported, `Component <${node.name}> does not support children.`);
-        }
         const propsSource = buildComponentPropsSource(node);
         const hasReactiveProps = (node.attributes || []).some((attribute) => attribute.dynamic && attribute.dependencies?.length > 0);
+        // Children are slot content: this component's markup, built by a
+        // factory-scope maker the child calls at its <wizz:slot>. The child
+        // owns and drops the scope; this component reaches it through the
+        // holder to run its nested blocks on every update of its own.
+        let slotArg = '';
+        if (hasSlotContent(node)) {
+          if (node.componentId == null) {
+            throw compilerDiagnostic(CODES.generator.missingComponentId, `Component <${node.name}> is missing its componentId; run the analyzer before generation.`);
+          }
+          const holder = `__wizzSlotScope_${node.componentId}`;
+          slotArg = `, { make: ${emitMaker(`__wizzSlotMake_${node.componentId}`, node.children, holder)} }`;
+          builder.add(`__wizzLists.push((__wizzChanged) => { if (${holder}) for (const __wizzSlotUpdate of ${holder}.lists) __wizzSlotUpdate(__wizzChanged); });`);
+        }
 
         // Children mount after this tree is attached, so a placeholder holds
         // the tag's position until the child inserts its root before it. It is
@@ -195,7 +235,7 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
         if (scope) {
           // A child mounted in a branch is owned by that branch's scope, not
           // the component-wide list, so replacing the branch destroys it.
-          builder.add(`const __wizzChild = ${node.name}(${parentVarName}, ${propsSource}, ${varName});`);
+          builder.add(`const __wizzChild = ${node.name}(${parentVarName}, ${propsSource}, ${varName}${slotArg});`);
           if (hasReactiveProps) {
             builder.add(`__wizzComponent_${node.componentId} = __wizzChild;`)
               .add(`__wizzDrop.push(() => { __wizzChild.destroy(); __wizzComponent_${node.componentId} = null; });`);
@@ -206,10 +246,10 @@ function generateCreateFunction(templateAST, componentImports = [], handlerSourc
           // The mounted instance is kept in a factory-scope reference so
           // update() can deliver prop changes without remounting.
           const refName = `__wizzComponent_${node.componentId}`;
-          builder.add(`${refName} = ${node.name}(${parentVarName}, ${propsSource}, ${varName});`);
+          builder.add(`${refName} = ${node.name}(${parentVarName}, ${propsSource}, ${varName}${slotArg});`);
           builder.add(`__wizzChildren.push(${refName});`);
         } else {
-          builder.add(`__wizzChildren.push(${node.name}(${parentVarName}, ${propsSource}, ${varName}));`);
+          builder.add(`__wizzChildren.push(${node.name}(${parentVarName}, ${propsSource}, ${varName}${slotArg}));`);
         }
         builder.add(`${parentVarName}.removeChild(${varName});`)
           .dedent().add('});');

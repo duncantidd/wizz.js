@@ -410,13 +410,15 @@ test('accepts vouched component tags inside each bodies, nested or as the item r
   }
 });
 
-test('each-body component tags still need a vouched build and take no children or on:', () => {
+test('each-body component tags still need a vouched build and take no on:', () => {
   const unvouched = (body) => () => assertServerRenderable(analyze(eachCounterSource(body)));
   assert.throws(unvouched('<li><Counter /></li>'), (error) => error.code === 'WIZZ-G020' && /cannot be rendered server-side at 4:\d+\. No server-renderable build/.test(error.message));
   assert.throws(unvouched('<Counter />'), (error) => error.code === 'WIZZ-G020');
+  // Slot content is gated like the rest of the template.
+  assert.doesNotThrow(() => assertServerRenderable(analyze(eachCounterSource('<li><Counter>x</Counter></li>')), { componentServerRenderable: { Counter: true } }));
   assert.throws(
-    () => assertServerRenderable(analyze(eachCounterSource('<li><Counter>x</Counter></li>')), { componentServerRenderable: { Counter: true } }),
-    (error) => error.code === 'WIZZ-G008'
+    () => assertServerRenderable(analyze(eachCounterSource('<li><Counter><b on:click>x</b></Counter></li>')), { componentServerRenderable: { Counter: true } }),
+    (error) => error.code === 'WIZZ-G012'
   );
   assert.throws(
     () => assertServerRenderable(analyze(eachCounterSource('<Counter on:click={go} />')), { componentServerRenderable: { Counter: true } }),
@@ -591,13 +593,17 @@ test('chains the child\'s own ineligibility reason into the diagnostic', () => {
   );
 });
 
-test('rejects component tags with children or event directives', () => {
+test('accepts component tags with children and rejects event directives', () => {
   const options = { componentServerRenderable: { Counter: true } };
+  assert.doesNotThrow(() => assertServerRenderable(analyze(
+    '<script>import Counter from "./Counter.wizz";</script><main><Counter>slot</Counter></main>'
+  ), options));
+  // A tag inside slot content still needs a vouched build.
   assert.throws(
     () => assertServerRenderable(analyze(
-      '<script>import Counter from "./Counter.wizz";</script><main><Counter>slot</Counter></main>'
+      '<script>import Counter from "./Counter.wizz";\nimport Ghost from "./Ghost.wizz";</script><main><Counter><Ghost /></Counter></main>'
     ), options),
-    /Component <Counter> does not support children at 1:61\./
+    (error) => error.code === 'WIZZ-G020'
   );
   assert.throws(
     () => assertServerRenderable(analyze(
@@ -1018,4 +1024,32 @@ test('head attributes follow the same policy as body attributes', async () => {
   );
   assert.doesNotMatch(head, /content=|hidden/);
   assert.match(head, /<link [^>]*rel="x" title="false">/);
+});
+
+// Milestone 25 step 3: the default slot, server target.
+test('slot content renders through a slot() function in the parent\'s scope', () => {
+  const server = generateServer('<script>\nimport Card from "./Card.wizz";\nlet n = 1;\n</script><main><Card t="x"><p>{n}</p><Card>inner</Card></Card></main>', { componentServerRenderable: { Card: true } });
+  assert.match(server, /const __wizzSlotRender_1 = \(\) => \{\n\s+const __wizzParts = \[\];/);
+  assert.match(server, /renderComponent\(\{ "t": "x" \}, \{ headOwner: __wizzHeadOwner \+ "\/1", styleScopes: __wizzStyleScopes, slot: __wizzSlotRender_1 \}\)/);
+  // A tag inside the content keeps this component's own key and owner.
+  assert.match(server, /__wizzChildStates\["2"\] = __wizzChild_2\.state;/);
+  assert.match(server, /slot: __wizzSlotRender_2 \}/);
+});
+
+test('a <wizz:slot> renders the parent content or its fallback between markers', async () => {
+  const card = '<section><wizz:slot><i>none</i></wizz:slot></section>';
+  const { html: fallback } = await renderSource(card);
+  assert.equal(fallback, '<section><!-- --><i>none</i><!-- --></section>');
+  const { html: passed } = await renderSource(card, {}, {}, undefined);
+  assert.equal(passed, fallback);
+  const server = generateServer(card);
+  assert.match(server, /export function renderComponent\(__wizzProps = \{\}, __wizzOptions = \{\}\) \{/);
+  assert.match(server, /if \(__wizzOptions && typeof __wizzOptions\.slot === 'function'\) \{\n\s+__wizzParts\.push\(String\(__wizzOptions\.slot\(\)\)\);\n\s+\} else \{/);
+});
+
+test('the server renders a page through a slotted child end to end', async () => {
+  const page = '<script>\nimport Card from "./Card.wizz";\nlet n = 2;\n</script><main><Card><b>{n} items</b> {n}</Card></main>';
+  const card = '<section><h2>t</h2><wizz:slot>none</wizz:slot></section>';
+  const { html } = await renderSource(page, {}, { 'Card.wizz': card }, { componentServerRenderable: { Card: true } });
+  assert.equal(html.replace(/ data-wizz-id="\d+"/g, ''), '<main><section><h2>t</h2><!-- --><b>2<!-- --> items</b> <!-- -->2<!-- --></section></main>');
 });

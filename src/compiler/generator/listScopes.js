@@ -69,6 +69,13 @@ function describeList(eachNode) {
 const collectionRoot = (eachNode) => eachNode.collection.split('.')[0];
 
 /**
+ * Reports whether a component tag passes slot content, or a <wizz:slot> has
+ * fallback content: any child that is not formatting whitespace.
+ * Whitespace-only content counts as none, so the child shows its fallback.
+ */
+const hasSlotContent = (node) => (node.children || []).some((child) => child.type !== 'Text' || child.value.trim() !== '');
+
+/**
  * Validates a component tag rendered inside an each item and returns what the
  * list generators emit for it. The child instance lives in a variable local
  * to the item (or to the item's branch), not in a factory-scope reference:
@@ -84,9 +91,6 @@ const collectionRoot = (eachNode) => eachNode.collection.split('.')[0];
 function itemComponentParts(node) {
   if (node.componentId == null) {
     throw compilerDiagnostic(CODES.generator.missingComponentId, `Component <${node.name}> is missing its componentId; run the analyzer before generation.`);
-  }
-  if (node.children.length > 0) {
-    throw compilerDiagnostic(CODES.generator.componentChildrenUnsupported, `Component <${node.name}> does not support children.`);
   }
   // Validates prop names (no `__proto__`) and rejects `on:` before any of
   // the names below are spliced into an object literal.
@@ -111,13 +115,15 @@ function itemComponentParts(node) {
  * @param {string} placeholderVar - The placeholder text node variable.
  * @param {ReturnType<typeof itemComponentParts>} parts - From itemComponentParts.
  * @param {boolean} isRoot - Whether the tag is the item's root.
+ * @param {string|null} [slotSource] - The slot object passed as the child's
+ *   fourth argument, when the tag has slot content.
  * @returns {string[]} Source lines, unindented.
  */
-function itemComponentMountLines(node, placeholderVar, parts, isRoot) {
+function itemComponentMountLines(node, placeholderVar, parts, isRoot, slotSource = null) {
   return [
     '__wizzMounts.push(() => {',
     `  const __wizzMountParent = ${placeholderVar}.parentNode;`,
-    `  ${parts.childVar} = ${node.name}(__wizzMountParent, ${parts.propsSource}, ${placeholderVar});`,
+    `  ${parts.childVar} = ${node.name}(__wizzMountParent, ${parts.propsSource}, ${placeholderVar}${slotSource ? `, ${slotSource}` : ''});`,
     ...(isRoot ? [`  __wizzRecord.node = ${placeholderVar}.previousSibling;`] : []),
     `  __wizzMountParent.removeChild(${placeholderVar});`,
     `  __wizzDrop.push(() => ${parts.childVar}.destroy());`,
@@ -226,7 +232,8 @@ function createListEmitter({ importedComponents, handlerSources, nextId }) {
       // The placeholder is never tracked: the mount removes it, and a fresh
       // child's destroy() removes its own root.
       if (parentVar) attach(builder, parentVar, varName, top, false);
-      itemComponentMountLines(node, varName, parts, node === scope.itemRoot).forEach((line) => builder.add(line));
+      const slotSource = hasSlotContent(node) ? emitItemSlot(builder, node, scope) : null;
+      itemComponentMountLines(node, varName, parts, node === scope.itemRoot, slotSource).forEach((line) => builder.add(line));
       if (parts.setPropsSource) scope.updates.push(parts.setPropsSource);
       return varName;
     }
@@ -278,6 +285,37 @@ function createListEmitter({ importedComponents, handlerSources, nextId }) {
     // The parser produces no other node type inside an element, so this is
     // an internal invariant rather than an author diagnostic.
     throw new TypeError(`Internal: each block bodies cannot contain '${node.type}' nodes.`);
+  }
+
+  /**
+   * Emits the slot object for slot content passed to a child inside an
+   * item: `{ make }`, plus `adopt` when the hydration walk passes
+   * `emitAdopter(holder)`, which emits the adopter and returns its name.
+   * `make` builds the content with an item-local maker, so it closes over
+   * the item variable, and records the scope in a holder that the item's
+   * update re-renders through.
+   * @returns {string} The slot object's variable.
+   */
+  function emitItemSlot(builder, node, scope, emitAdopter = null) {
+    const id = nextId();
+    const holder = `__wizzItemSlotScope_${id}`;
+    const slotName = `__wizzItemSlot_${id}`;
+    builder.add(`let ${holder} = null;`);
+    const maker = emitItemMaker(builder, `__wizzItemSlotMake_${id}`, node.children);
+    // The hydration walk's adopter for the delivered content, given the
+    // holder its commit fills.
+    const adoptName = emitAdopter ? emitAdopter(holder) : null;
+    builder.add(`const ${slotName} = {`).indent()
+      .add('make(__wizzParent, __wizzAnchor) {').indent()
+      .add(`const __wizzScope = ${maker}(__wizzParent, __wizzAnchor);`)
+      .add(`${holder} = __wizzScope;`)
+      .add(`__wizzScope.drop.push(() => { if (${holder} === __wizzScope) ${holder} = null; });`)
+      .add('return __wizzScope;')
+      .dedent().add(adoptName ? '},' : '}');
+    if (adoptName) builder.add(`adopt: ${adoptName}`);
+    builder.dedent().add('};');
+    scope.updates.push(`if (${holder}) for (const __wizzSlotUpdate of ${holder}.lists) __wizzSlotUpdate(null);`);
+    return slotName;
   }
 
   /**
@@ -402,12 +440,13 @@ function createListEmitter({ importedComponents, handlerSources, nextId }) {
     return { shape, recordsName, createName, updateName };
   }
 
-  return { emitListFunctions, emitRecordMembers, emitItemMakers, emitScopeUpdater };
+  return { emitListFunctions, emitRecordMembers, emitItemMakers, emitScopeUpdater, emitItemSlot };
 }
 
 module.exports = {
   createListEmitter,
   describeList,
+  hasSlotContent,
   collectionRoot,
   listDropSource,
   itemComponentParts,

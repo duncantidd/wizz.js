@@ -50,10 +50,11 @@ test('removeRecordSource runs disposers first only when a child may have removed
   assert.match(removeRecordSource('p', true, true), /^for .*; if \(__wizzRecord\.node\.parentNode === p\) p\.removeChild/);
 });
 
-test('item component parts refuse prototype prop names, children, and on:', () => {
+test('item component parts refuse prototype prop names and on:, and accept children', () => {
   const tag = (attributes, children = []) => ({ type: 'Element', name: 'Row', componentId: 2, attributes, children });
   assert.throws(() => itemComponentParts(tag([{ name: '__proto__', value: 'x', dynamic: true }])), (error) => error.code === 'WIZZ-G007');
-  assert.throws(() => itemComponentParts(tag([], [{ type: 'Text', value: 'x' }])), (error) => error.code === 'WIZZ-G008');
+  // Children are slot content (WIZZ-G008 retired); the parts are unchanged.
+  assert.equal(itemComponentParts(tag([], [{ type: 'Text', value: 'x' }])).propsSource, '{}');
   assert.throws(() => itemComponentParts(tag([{ name: 'on:click', value: 'go' }])), (error) => error.code === 'WIZZ-G011');
   assert.throws(() => itemComponentParts({ ...tag([]), componentId: null }), (error) => error.code === 'WIZZ-G009');
   const parts = itemComponentParts(tag([{ name: 'item', value: 'x', dynamic: true }, { name: 'label', value: 'a' }]));

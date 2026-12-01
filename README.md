@@ -53,7 +53,7 @@ The `.wizz` template language is deliberately small. Read this table before desi
 | Quoted attribute values | Static text: `class="card"`. | Braces inside quotes are not interpolated, so `class="card {kind}"` is rejected instead of rendering literal text. Braces that hold no expression (`data-x='{"a":1}'`) stay literal. | Compile error (WIZZ-P055) | Use one expression for the whole value: `class={'card ' + kind}`. |
 | Event handlers | `on:<event>={handler}` with a named script function or an inline arrow; assignments inside inline arrows update the DOM, parenthesized or not (`on:input={(e) => (name = e.target.value)}`). | An assignment nested inside an expression (`ok ? a = 1 : 0`, `g(a = 1)`, an unbraced `if (x) a = 1`), in a handler or in the script, does not schedule an update. | Compiles with warning WIZZ-G026 (build output, MCP diagnostics, `compile().warnings`) | Write each mutation as its own statement (`a = 1; g(a);`, `if (x) { a = 1; }`), or move the logic into a named function. |
 | Bindings | `bind:value={name}` on `<input>`, `<textarea>`, and `<select>`, and `bind:checked={done}` on `<input type="checkbox">`, two-way with a top-level `let` (persistent state included). `type="number"`/`"range"` inputs bind numbers, with an empty field as `null`. | No `bind:group`, `bind:this`, or other properties; no member targets (`user.name`), props, or `const`s; not on component tags or inside `{#each}` bodies; a bound `<input>` needs a static `type`; no explicit `value`/`checked` beside the binding. | Compile error (WIZZ-P062, WIZZ-P063, WIZZ-P064) | Pair `value={...}` with an `on:input` handler for anything a binding does not cover, such as a per-row field: `on:input={(e) => rename(item.id, e.target.value)}`. |
-| Component tags | Default `.wizz` imports rendered self-closing inside a native element or as an `{#each}` item (`<Card title={t} />`); attributes, including functions, pass as props. | No children (WIZZ-G008), no `on:` directives (WIZZ-G011), not at the template root (WIZZ-G010). | Compile error | Pass callbacks as props (`onSelect={select}`) instead of `on:`. Wrap content in a native element inside the child instead of passing it as children. |
+| Component tags | Default `.wizz` imports rendered inside a native element or as an `{#each}` item (`<Card title={t} />`); attributes, including functions, pass as props. Content between `<Card>` and `</Card>` renders where the child places `<wizz:slot />`, in the parent's scope: it reads the parent's state, runs the parent's handlers, and updates with the parent. `<wizz:slot>fallback</wizz:slot>` renders when the parent passes nothing (whitespace counts as nothing). | One default slot per component: no named slots and no slot props (a second `<wizz:slot>` is WIZZ-P065, attributes on it WIZZ-P066), and no `<wizz:slot>` at the template root or inside an `{#each}` body (WIZZ-P067). Content passed to a child without a `<wizz:slot>` is not rendered. No `on:` directives on component tags (WIZZ-G011), and a component tag is not the template root (WIZZ-G010). | Compile error; content passed to a slot-less child: silent | Pass callbacks as props (`onSelect={select}`) instead of `on:`. To hand the child more than one region, pass the extra pieces as props (strings or values), or split the child into components the parent composes. |
 
 ## CLI
 
@@ -172,7 +172,7 @@ Print what you have installed with:
 wizz --version
 ```
 
-which prints the compiler and contract version triple, for example `wizz 1.28.0 (compiler 1.28.0, syntax 1.8.0, output 1.15.0)`. The public CLI accepts `init`, `build`, `dev`, `mcp`, `update`, `install-vscode-extension`, and `--version`; `init` accepts an optional directory plus `--force` and one of `--sample`/`--bare`, `build` accepts either no directory arguments or both an input and an output directory, plus the optional `--json`, `--adapter <name>`, and `--compact` flags, `dev` accepts optional `--port <n>` and `--host <addr>`, and `mcp` accepts optional `--root <dir>` and `--allow-write`.
+which prints the compiler and contract version triple, for example `wizz 1.29.0 (compiler 1.29.0, syntax 1.9.0, output 1.16.0)`. The public CLI accepts `init`, `build`, `dev`, `mcp`, `update`, `install-vscode-extension`, and `--version`; `init` accepts an optional directory plus `--force` and one of `--sample`/`--bare`, `build` accepts either no directory arguments or both an input and an output directory, plus the optional `--json`, `--adapter <name>`, and `--compact` flags, `dev` accepts optional `--port <n>` and `--host <addr>`, and `mcp` accepts optional `--root <dir>` and `--allow-write`.
 
 `wizz dev` requires an `index.html` document shell in the project directory. It validates that requirement before opening the server, so a missing shell reports an error and exits instead of failing later while handling a request. Build failures and invalid command usage also exit non-zero.
 
@@ -559,7 +559,47 @@ Import another Wizz component with a default `.wizz` import and render it with a
 </main>
 ```
 
-The build rewrites the import to `./components/Counter.js`, which follows the output-path mapping. Imported component tags must be nested inside a native element and cannot receive children or event directives. Destroying the parent component also destroys all imported child components.
+The build rewrites the import to `./components/Counter.js`, which follows the output-path mapping. Imported component tags must be nested inside a native element and cannot take event directives; content between the tags is passed to the child (see [Slots](#slots)). Destroying the parent component also destroys all imported child components.
+
+### Slots
+
+A child places `<wizz:slot />` where the content between its tags should render. A layout that wraps page content, `Layout.wizz`:
+
+```wizz
+<script>
+  export let title = '';
+</script>
+
+<div class="layout">
+  <header><h1>{title}</h1></header>
+  <main>
+    <wizz:slot>
+      <p>Nothing here yet.</p>
+    </wizz:slot>
+  </main>
+</div>
+```
+
+A page that uses it, `Home.wizz`:
+
+```wizz
+<script>
+  import Layout from './Layout.wizz';
+
+  let count = 0;
+</script>
+
+<div>
+  <Layout title="Home">
+    <p>Clicked {count} times</p>
+    <button on:click={() => count += 1}>Click</button>
+  </Layout>
+</div>
+```
+
+The content belongs to the parent. It reads the parent's state, runs the parent's handlers, uses the parent's scoped styles, and updates with the parent: clicking the button above re-renders only the paragraph, never the layout. The child decides where the content goes and when it exists: a slot inside the child's `{#if}` builds the content when the branch opens and releases it, listeners and child components included, when the branch closes. Content inside `<wizz:slot>` and `</wizz:slot>` is the child's fallback, rendered when the parent passes no content (whitespace alone counts as none). A child can also pass its own slot on to a component it renders: `<Panel><wizz:slot /></Panel>`.
+
+A component has one default slot. Named slots and slot props (handing child state back to the content) are not supported: a second `<wizz:slot>` is `WIZZ-P065`, attributes on it are `WIZZ-P066`, and a slot at the template root or inside an `{#each}` body is `WIZZ-P067`. Content passed to a child that has no `<wizz:slot>` is not rendered. Slot content renders on the server inside the child's markup and hydrates in place; a mismatch inside it remounts only that child, inside its own root.
 
 ### Props
 
@@ -690,7 +730,7 @@ As a consumer of generated modules, within one `output` major version every gene
 A breaking change to either contract bumps its major version and the compiler's major version. Every compiled module is stamped with all three versions on its first line, so build artifacts stay traceable to the compiler that produced them:
 
 ```js
-// Generated by Wizz 1.28.0 (component syntax 1.8.0, generated output 1.15.0). Edits will be overwritten.
+// Generated by Wizz 1.29.0 (component syntax 1.9.0, generated output 1.16.0). Edits will be overwritten.
 ```
 
 `compile()` also returns the frozen version table as its `version` field.

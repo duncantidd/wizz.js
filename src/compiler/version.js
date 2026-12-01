@@ -8,7 +8,7 @@
 //     compiling with the same meaning. New syntax may be added in a minor
 //     version; existing syntax never changes meaning without a major bump.
 //   - `output` is the contract version of the generated module surface: the
-//     `mountComponent(target, props, anchor?)` default export, the returned
+//     `mountComponent(target, props, anchor?, slot?)` default export, the returned
 //     `{ setProps?, destroy() }` handle, and the `__wizz*` root-node
 //     properties the framework consumes. Optionally — for compiles requested
 //     with the `hydratable` flag — the module additionally exports
@@ -273,14 +273,43 @@
 // and reads each collection into a `__wizzItems_<n>` local before its loop
 // binds the item, so a nested list may reuse its row's item name. The module surface is unchanged.
 //
+// compiler 1.29.0 / syntax 1.9.0 / output 1.16.0: milestone 25 step 3, the
+// default slot. Content between `<Card>` and `</Card>` renders where Card's
+// template places `<wizz:slot />`, and `<wizz:slot>fallback</wizz:slot>`
+// renders when the parent passes none (whitespace counts as none).
+// WIZZ-G008 is retired (kept in the catalog, never reused or thrown); new
+// parser codes WIZZ-P065 (a second slot), WIZZ-P066 (slot attributes), and
+// WIZZ-P067 (a slot at the template root or in an {#each} body). The content
+// compiles in the parent's scope: a factory-scope maker
+// (`__wizzSlotMake_<componentId>`, or an item-local one inside rows) that
+// the child calls at its slot, recording the scope in a holder the parent's
+// updates run through, with targets nulled when the child drops it. The
+// module surface gains an optional trailing argument for components that
+// declare a slot: `mountComponent(target, props, anchor, slot)` and
+// `hydrateRoot(rootNode, props, state, ownerPath, slot)`, where `slot` is
+// `{ make(parent, anchor), adopt?(parent, start) }`; components without a
+// slot keep their signatures and ignore the argument. Server modules of
+// components with a slot take `renderComponent(props, { slot })`, a function
+// returning the parent's escaped markup, rendered between `<!-- -->`
+// markers; components in slot content keep the parent's state keys and head
+// owners. Hydration: the child calls the parent's `adopt` at its slot, which
+// verifies the content with the parent's own walk into a scope record and
+// returns `{ scope, count, commit }`; the child commits (listeners, the
+// content's children, the holder) only once its whole walk passed, and a
+// mismatch remounts the child inside its root with the parent's `make`. A
+// slot forwarded inside the parent's own slot content commits with that
+// content, and an adopter's target captures wait for its commit too. Syntax minor: new accepted forms. Output minor: the additive
+// module surface above. Modules without slots or slot content are
+// byte-identical apart from the version banner.
+//
 // Bump rules: a breaking change to a contract bumps its major version and the
 // compiler's major version. Additive capabilities bump the affected minor
 // version. Fixes bump patch versions. The contract test in version.test.js
 // pins the current values so a bump can only happen deliberately.
 const VERSIONS = Object.freeze({
-  compiler: '1.28.0',
-  syntax: '1.8.0',
-  output: '1.15.0'
+  compiler: '1.29.0',
+  syntax: '1.9.0',
+  output: '1.16.0'
 });
 
 module.exports = { VERSIONS };

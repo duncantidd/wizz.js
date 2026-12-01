@@ -9,6 +9,7 @@ const { scopeCss } = require('../analyzer/cssScanner.js');
 const { VERSIONS } = require('../version.js');
 const { isBooleanAttribute } = require('./attributePolicy');
 const { eachHasComponents, itemSliceKeySource, composeOrdinalSource } = require('./blockScopes');
+const { hasSlotContent } = require('./listScopes');
 
 // Server half of the dynamic-attribute policy (see attributePolicy.js): an
 // expression yielding the serialized ` name="value"` fragment, or '' when the
@@ -124,9 +125,8 @@ function assertServerRenderable(astPayload, options = {}) {
         : ' No server-renderable build was provided for this import.';
       throw compilerDiagnostic(CODES.generator.serverUnsupportedComponent, `Server rendering does not support component tags; <${node.name}> cannot be rendered server-side at ${where(node)}.${suffix}`);
     }
-    if (node.children && node.children.length > 0) {
-      throw compilerDiagnostic(CODES.generator.componentChildrenUnsupported, `Component <${node.name}> does not support children at ${where(node)}.`);
-    }
+    // Children are slot content (milestone 25): the walk gates them like
+    // the rest of this template.
     for (const attribute of node.attributes || []) {
       if (attribute.name.startsWith('on:')) {
         throw compilerDiagnostic(CODES.generator.eventOnComponent, `Event directive '${attribute.name}' is not supported on component <${node.name}>; component attributes become props at ${where(node)}.`);
@@ -165,6 +165,10 @@ function assertServerRenderable(astPayload, options = {}) {
     if (node.type === 'IfBlock') {
       (node.consequent || []).forEach(walk);
       (node.alternate || []).forEach(walk);
+      return;
+    }
+    if (node.type === 'Slot') {
+      (node.children || []).forEach(walk);
       return;
     }
     if (node.type === 'EachBlock') {
@@ -239,10 +243,8 @@ function generateServerComponent(astPayload, options = {}) {
   // import that failed the gate can never break module loading.
   const usedImportNames = new Set();
   const collectUsed = (node) => {
-    if (node.type === 'Element' && importedNames.has(node.name)) {
-      usedImportNames.add(node.name);
-      return;
-    }
+    if (node.type === 'Element' && importedNames.has(node.name)) usedImportNames.add(node.name);
+    // A component tag's children (slot content) render too.
     (node.children || []).forEach(collectUsed);
     (node.consequent || []).forEach(collectUsed);
     (node.alternate || []).forEach(collectUsed);
@@ -297,7 +299,14 @@ function generateServerComponent(astPayload, options = {}) {
   builder.add('export { __wizzSerializeInitialState as serializeInitialState };');
   builder.add('');
 
-  builder.add(hasHeadMarkup
+  // A <wizz:slot> renders `__wizzOptions.slot()`, the parent's slot content.
+  const hasSlot = (function findSlot(node) {
+    return node.type === 'Slot'
+      || (node.children || []).some(findSlot)
+      || (node.consequent || []).some(findSlot)
+      || (node.alternate || []).some(findSlot);
+  })(templateAST);
+  builder.add(hasHeadMarkup || hasSlot
     ? 'export function renderComponent(__wizzProps = {}, __wizzOptions = {}) {'
     : 'export function renderComponent(__wizzProps = {}) {')
         .indent();
@@ -406,6 +415,24 @@ function generateServerComponent(astPayload, options = {}) {
         return;
       }
       emitElement(builder, node);
+      return;
+    }
+    if (node.type === 'Slot') {
+      // The parent's content when it passed some, else the fallback. Markers
+      // bracket the slot like an if block, so the text runs around it never
+      // merge with the text it renders; the hydration walk strips them. The
+      // parent's slot() already escaped everything it rendered.
+      builder.add(`__wizzParts.push('<!-- -->');`);
+      builder.add("if (__wizzOptions && typeof __wizzOptions.slot === 'function') {").indent()
+        .add('__wizzParts.push(String(__wizzOptions.slot()));')
+        .dedent();
+      if (hasSlotContent(node)) {
+        builder.add('} else {').indent();
+        emitChildren(builder, node.children);
+        builder.dedent();
+      }
+      builder.add('}');
+      builder.add(`__wizzParts.push('<!-- -->');`);
       return;
     }
     if (node.type === 'IfBlock') {
@@ -564,10 +591,21 @@ function generateServerComponent(astPayload, options = {}) {
     const ownerSource = itemOrdinal
       ? `__wizzHeadOwner + "/" + ${keySource}`
       : `__wizzHeadOwner + ${JSON.stringify(`/${node.componentId}`)}`;
+    // Slot content renders in this component's scope, through a function
+    // the child calls at its <wizz:slot>. Components in it keep this
+    // component's state keys and head owners: they are this template's tags.
+    const slotRender = hasSlotContent(node) ? `__wizzSlotRender_${node.componentId}` : null;
     const optionsArg = hasHeadMarkup
-      ? `, { headOwner: ${ownerSource}, styleScopes: __wizzStyleScopes }`
+      ? `, { headOwner: ${ownerSource}, styleScopes: __wizzStyleScopes${slotRender ? `, slot: ${slotRender}` : ''} }`
       : '';
     builder.add('{').indent();
+    if (slotRender) {
+      builder.add(`const ${slotRender} = () => {`).indent()
+        .add('const __wizzParts = [];');
+      emitChildren(builder, node.children);
+      builder.add("return __wizzParts.join('');")
+        .dedent().add('};');
+    }
     builder.add(`const __wizzChild_${node.componentId} = __wizzServer_${node.name}.renderComponent(${buildComponentPropsSource(node)}${optionsArg});`);
     builder.add(`__wizzChildStates[${keySource}] = __wizzChild_${node.componentId}.state;`);
     if (hasHeadMarkup) {

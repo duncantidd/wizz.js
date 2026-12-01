@@ -1164,3 +1164,65 @@ test('a list inside an item is adopted by machinery emitted inside the item, wit
   assert.match(inner, /__wizzCursor_\d+ \+= __wizzHydrateList_\d+\(__wizzNode_\d+, __wizzCursor_\d+\);\n\s+if \(__wizzProblems\.length > 0\) return null;/);
   assert.match(inner, /todo = __wizzItem;\n\s+__wizzUpdateList_\d+\(todo\.parts\);/);
 });
+
+// Milestone 25 step 3: the default slot, hydration. Behavior runs end to end
+// in test/hydration.test.js; these pin the emission.
+test('a parent emits a slot adopter and passes { make, adopt } to hydrateRoot', () => {
+  const source = generateHydratable('<script>\nimport Card from "./Card.wizz";\nlet n = 0;\nfunction go() {}\n</script><main><Card><p on:click={go}>{n}</p></Card></main>', { componentServerRenderable: { Card: true } });
+  const walk = hydrateCreateOf(source);
+  const adopterAt = walk.indexOf('function __wizzSlotAdopt_1(');
+  const adopter = walk.slice(adopterAt, walk.indexOf('} };', adopterAt));
+  // Its own problems and pending queues: a failure leaves nothing behind.
+  assert.match(adopter, /const __wizzProblems = \[\];\n\s+const __wizzPendingListeners = \[\];\n\s+const __wizzPendingAdoptions = \[\];\n\s+const __wizzSlotScope = \{ lists: \[\], drop: \[\], mounts: \[\], nodes: \[\] \};/);
+  assert.match(adopter, /__wizzPendingListeners\.push\(\[__wizzNode_\d+, "click", go, __wizzSlotScope\.drop\]\);/);
+  assert.match(adopter, /__wizzSlotScope\.drop\.push\(\(\) => \{ __wizzTarget_1 = null; \}\);/);
+  assert.match(adopter, /if \(__wizzProblems\.length > 0\) return null;\n\s+return \{ scope: __wizzSlotScope, count: __wizzNode_\d+ - __wizzStart, commit\(\) \{/);
+  assert.match(adopter, /__wizzSlotScope_1 = __wizzSlotScope;/);
+  assert.match(walk, /hydrateRoot\(__wizzNode_\d+, \{\}, __wizzSlice_1, __wizzHeadOwner \+ "\/1", \{ make: __wizzSlotMake_1, adopt: __wizzSlotAdopt_1 \}\);/);
+  assert.match(walk, /__wizzLists\.push\(\(__wizzChanged\) => \{ if \(__wizzSlotScope_1\) for/);
+});
+
+test('a child adopts its slot through the parent adopter or its fallback, then commits', () => {
+  const source = generateHydratable('<script>\nlet n = 0;\n</script><section><h2>{n}</h2><wizz:slot><b>{n}</b></wizz:slot></section>');
+  assert.match(source, /export function hydrateRoot\(__wizzRoot, __wizzProps = \{\}, __wizzState = null, __wizzOwnerPath = null, __wizzSlot = null\) \{/);
+  assert.match(source, /__wizzMountInstance\(__wizzHost, __wizzProps, null, false, null, false, __wizzSlot\);/, 'a mismatch remounts with the slot');
+  const walk = hydrateCreateOf(source);
+  assert.match(walk, /let __wizzOwnSlot = null;\n\s+let __wizzOwnSlotCommit = null;/);
+  assert.match(walk, /const __wizzSlotAdoption = __wizzSlot\.adopt \? __wizzSlot\.adopt\(__wizzRoot, __wizzNode_\d+\) : null;/);
+  assert.match(walk, /if \(!__wizzSlotAdoption\) __wizzProblems\.push\('the slot content in <' \+ __wizzNodeTag\(__wizzRoot\) \+ '> did not match'\);/);
+  assert.match(walk, /__wizzOwnSlot = \{ lists: \[\], drop: \[\], mounts: \[\], nodes: \[\] \};/);
+  assert.match(walk, /__wizzOwnSlot\.nodes\.push\(__wizzNode_\d+\);/, 'fallback nodes belong to the slot scope');
+  assert.match(walk, /__wizzDrop\.push\(\(__wizzDetach\) => \{ if \(__wizzOwnSlot\) __wizzDropScope\(__wizzOwnSlot, __wizzDetach \? __wizzRoot : null\); \}\);/);
+  const commitAt = walk.indexOf('if (__wizzProblems.length === 0 && __wizzOwnSlotCommit) __wizzOwnSlotCommit();');
+  assert.ok(commitAt > walk.indexOf('__wizzSlotAdoption') && commitAt < walk.indexOf("console.warn('[wizz] hydration mismatch: '"));
+});
+
+test('slot content inside an item gets an item-local adopter in the slot object', () => {
+  const source = generateHydratable(rowListSource('<li><Row todo={todo}><b>{todo.id}</b></Row></li>'), rowGate);
+  const walk = hydrateCreateOf(source);
+  const adoptItem = walk.slice(walk.indexOf('function __wizzHydrateListItem_'));
+  assert.match(adoptItem, /function __wizzItemSlotAdopt_\d+\(__wizzParent, __wizzStart\) \{/);
+  assert.match(adoptItem, /adopt: __wizzItemSlotAdopt_\d+/);
+  assert.match(adoptItem, /hydrateRoot\(__wizzNode_\d+, \{ "todo": todo \}, __wizzReadSlice\(__wizzState, "1:" \+ __wizzOrdinal_\d+\), __wizzHeadOwner \+ "\/" \+ "1:" \+ __wizzOrdinal_\d+, __wizzItemSlot_\d+\);/);
+});
+
+// Review of milestone 25 step 3.
+test('a component rendered only inside a slot fallback is imported, with the slice reader and owner path', () => {
+  const source = generateHydratable('<script>\nimport Badge from "./Badge.wizz";\n</script><div><wizz:slot><Badge /></wizz:slot></div>', { componentServerRenderable: { Badge: true } });
+  assert.match(source, /^import \* as __wizzHydrate_Badge from "\.\/Badge\.hydrate\.js";$/m);
+  assert.match(source, /function __wizzReadSlice\(/);
+  assert.match(source, /__wizzHydrate_Badge\.hydrateRoot\(__wizzNode_\d+, \{\}, __wizzSlice_1, __wizzHeadOwner \+ "\/1"\);/);
+});
+
+test('a slot adopter queues its target captures for commit', () => {
+  const source = generateHydratable('<script>\nimport Card from "./Card.wizz";\nlet n = 0;\n</script><main><Card><p>{n}</p></Card></main>', { componentServerRenderable: { Card: true } });
+  const walk = hydrateCreateOf(source);
+  const adopterAt = walk.indexOf('function __wizzSlotAdopt_1(');
+  const adopter = walk.slice(adopterAt, walk.indexOf('} };', adopterAt));
+  assert.match(adopter, /const __wizzSlotTargets = \[\];/);
+  assert.match(adopter, /__wizzSlotTargets\.push\(\(\) => \{ __wizzTarget_1 = __wizzNode_\d+; \}\);/);
+  assert.doesNotMatch(adopter.slice(0, adopter.indexOf('commit()')), /\n\s+__wizzTarget_1 = __wizzNode/, 'nothing is assigned before commit');
+  assert.match(adopter, /commit\(\) \{\n\s+for \(const __wizzCapture of __wizzSlotTargets\) __wizzCapture\(\);/);
+  // Captures outside slot content are still immediate.
+  assert.match(generateHydratable('<script>let n = 0;</script><main><p>{n}</p></main>'), /\n\s+__wizzTarget_1 = __wizzNode_\d+;/);
+});
