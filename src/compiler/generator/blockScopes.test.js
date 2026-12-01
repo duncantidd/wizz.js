@@ -456,3 +456,14 @@ test('nested ordinals compose into digit-and-colon keys', () => {
   // prototype property of the slices object.
   assert.match(key(10, 0), /^\d+(:\d+)+$/);
 });
+
+test('a slot needs the block helpers and the drop list, and slot content listeners are scoped', () => {
+  const slotted = analyzeBlocks(analyze('<main><div><wizz:slot /></div></main>'));
+  assert.deepEqual([slotted.slots, slotted.needsIfHelpers, slotted.needsDrop, slotted.ifIds.size], [true, true, true, 0]);
+  const content = analyzeBlocks(analyze('<script>\nimport Card from "./Card.wizz";\nfunction go() {}\nlet a = 1;\n</script><main><Card><b on:click={go}>x</b>{#if a}<i>y</i>{/if}</Card></main>'));
+  assert.equal(content.slots, false);
+  assert.equal(content.scopedListeners, true, 'a listener in slot content belongs to the content scope');
+  assert.equal(content.ifIds.size, 1, 'blocks in slot content get factory-scope makers like any branch');
+  const fallback = analyzeBlocks(analyze('<script>function go() {}</script><main><wizz:slot><b on:click={go}>x</b></wizz:slot></main>'));
+  assert.equal(fallback.scopedListeners, true);
+});

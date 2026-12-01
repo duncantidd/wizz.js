@@ -83,13 +83,14 @@ const isReactiveIf = (node) => node.type === 'IfBlock' && node.dependencies?.len
  *
  * Only the root element's subtree is walked, matching what create() renders.
  * @param {Object} templateAST - The analyzed template AST.
- * @returns {{ifIds: Map<Object, number>, scopedListeners: boolean, needsIfHelpers: boolean, needsDrop: boolean}}
+ * @returns {{ifIds: Map<Object, number>, scopedListeners: boolean, needsIfHelpers: boolean, needsDrop: boolean, slots: boolean}}
  *   `ifIds` numbers reactive if blocks in template order; `scopedListeners`
  *   reports an `on:` directive inside a reactive branch or an each item (it
  *   attaches through `__wizzOn`); `needsIfHelpers` reports a numbered block
  *   or an if block inside an each item (both run on __wizzIfBlock); and
  *   `needsDrop` reports that the component scope needs its `__wizzDrop`
- *   array.
+ *   array. `slots` reports a `<wizz:slot>`, whose scope is dropped through
+ *   __wizzDropScope (so it also sets the other two).
  */
 function analyzeBlocks(templateAST) {
   const ifIds = new Map();
@@ -99,8 +100,17 @@ function analyzeBlocks(templateAST) {
   let blocksInEach = false;
   let ifsInEach = false;
 
+  let slots = false;
+
   function walk(node, scoped, insideEach) {
     if (insideEach && node.componentId != null) componentsInEach = true;
+    if (node.type === 'Slot') {
+      // A <wizz:slot> renders a scope record (the parent's content, or its
+      // own fallback): the component drops it, through __wizzDropScope.
+      slots = true;
+      (node.children || []).forEach((child) => walk(child, true, insideEach));
+      return;
+    }
     if (node.type === 'IfBlock') {
       // An if block inside an each item belongs to the item record (see
       // listScopes.js) and is never numbered here: its makers are local to the
@@ -127,7 +137,10 @@ function analyzeBlocks(templateAST) {
       if (scoped) scopedListeners = true;
       if (insideEach) listenersInEach = true;
     }
-    (node.children || []).forEach((child) => walk(child, scoped, insideEach));
+    // A component tag's children are slot content: a scope the child creates
+    // and drops, so their listeners are scope-owned too.
+    const childScoped = scoped || node.componentId != null;
+    (node.children || []).forEach((child) => walk(child, childScoped, insideEach));
   }
 
   const rootElement = (templateAST.children || []).find((node) => node.type === 'Element');
@@ -136,8 +149,9 @@ function analyzeBlocks(templateAST) {
     ifIds,
     scopedListeners,
     // Item-level if blocks run on the same __wizzIfBlock helper.
-    needsIfHelpers: ifIds.size > 0 || ifsInEach,
-    needsDrop: ifIds.size > 0 || listenersInEach || componentsInEach || blocksInEach
+    needsIfHelpers: ifIds.size > 0 || ifsInEach || slots,
+    needsDrop: ifIds.size > 0 || listenersInEach || componentsInEach || blocksInEach || slots,
+    slots
   };
 }
 

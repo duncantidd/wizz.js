@@ -250,7 +250,7 @@ test('language_contract documents the version triple, language surface, and diag
   const { text } = await registry.call('language_contract', {});
   // The literal triple is pinned deliberately: a version bump fails this
   // test until the contract text has been reviewed against the compiler.
-  assert.match(text, /compiler 1\.28\.0, syntax 1\.8\.0, output 1\.15\.0/);
+  assert.match(text, /compiler 1\.29\.0, syntax 1\.9\.0, output 1\.16\.0/);
   // Reviewed for 1.23.0 / output 1.13.0 (issues #69 and #73): the expression grammar, bindings, and G026 warnings.
   // Reviewed for 1.24.0: a CLI-only release (milestone 24, wizz init --sample/--bare); syntax and output are unchanged, so the contract text stands as is.
   // Reviewed for 1.25.0: --compact (milestone 23) and a script-lexer line-terminator fix; no component syntax or generated output change, so the contract text stands as is.
@@ -261,6 +261,9 @@ test('language_contract documents the version triple, language surface, and diag
   assert.match(text, /\{#each\} nest at any depth and see the item variable/);
   assert.match(text, /member path\n  \(store\.items/);
   assert.doesNotMatch(text, /do not support nested/);
+  // Reviewed for 1.29.0 (milestone 25 step 3): the default slot.
+  assert.match(text, /Default slot: content between <Card> and <\/Card> renders where Card's/);
+  assert.doesNotMatch(text, /take no children/);
   assert.match(text, /\(<TodoItem todo=\{todo\} onRemove=\{remove\} \/>\)/);
   assert.doesNotMatch(text, /do not support\n?\s*components/);
   assert.match(text, /warning WIZZ-G027/);
@@ -728,7 +731,9 @@ test('every documented compile-error limit fails with the code the table cites',
     ['each index alias', component('let xs = [];', '<ul>{#each xs as x, i}<li>{x}</li>{/each}</ul>'), 'WIZZ-P002'],
     ['each body block as the item root', component('let xs = [];', '<ul>{#each xs as x}{#if x}<li>a</li>{/if}{/each}</ul>'), 'WIZZ-G003'],
     ['each body two roots', component('let xs = [];', '<ul>{#each xs as x}<li>{x}</li><li>{x}</li>{/each}</ul>'), 'WIZZ-G003'],
-    ['component children', component(imports, '<div><Card>hi</Card></div>'), 'WIZZ-G008'],
+    ['second slot', component('let a = 1;', '<div><wizz:slot /><wizz:slot /></div>'), 'WIZZ-P065'],
+    ['slot attributes', component('let a = 1;', '<div><wizz:slot name="x" /></div>'), 'WIZZ-P066'],
+    ['slot in each body', component('let xs = [];', '<ul>{#each xs as x}<li><wizz:slot /></li>{/each}</ul>'), 'WIZZ-P067'],
     ['component on:', component(imports, '<div><Card on:click={f} /></div>'), 'WIZZ-G011'],
     ['component at root', component(imports, '<Card />'), 'WIZZ-G010'],
     // Bindings row.
@@ -755,6 +760,11 @@ test('every documented compile-error limit fails with the code the table cites',
   assert.equal(compileCode(component('let xs = [];', '<ul>{#each xs as x}<li>{#each x.ys as y}<b>{y}</b>{/each}</li>{/each}</ul>')), null);
   assert.equal(compileCode(component('let s = { xs: [] };', '<ul>{#each s.xs as x}<li>{x}</li>{/each}</ul>')), null);
   assert.ok(TEMPLATE_LIMITS.every((row) => !row.limit.includes('WIZZ-G005') && !row.failure.includes('WIZZ-G005')));
+  // Retired with milestone 25 step 3: component tags take children (the
+  // default slot), and no row cites G008.
+  assert.equal(compileCode(component(imports, '<div><Card>hi</Card></div>')), null);
+  assert.equal(compileCode(component('let a = 1;', '<div><wizz:slot>fallback {a}</wizz:slot></div>')), null);
+  assert.ok(TEMPLATE_LIMITS.every((row) => !row.limit.includes('WIZZ-G008') && !row.failure.includes('WIZZ-G008')));
   // The {#each} body workaround's claims about props: an arrow prop is a
   // grammar error, and a call that returns a function compiles.
   assert.equal(compileCode(component(imports, '<ul>{#each xs as x (x.id)}<Card onPick={() => f(x.id)} />{/each}</ul>')), 'WIZZ-P032');

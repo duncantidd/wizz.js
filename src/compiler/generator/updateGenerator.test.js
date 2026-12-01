@@ -358,3 +358,20 @@ test('writes into a dropped branch are skipped and resume when the target return
   run([], 'b', text);
   assert.equal(text.nodeValue, 'b');
 });
+
+// Milestone 25 step 3: slot content and slot fallbacks update like branches.
+test('slot content and fallback content are conditional update targets', () => {
+  const { parseComponent } = require('../parser');
+  const { analyzeDependencies } = require('../analyzer/dependencyAnalyzer');
+  const { assignNodeIds } = require('../analyzer/idAssigner');
+  const template = assignNodeIds(analyzeDependencies(parseComponent('<script>\nimport Card from "./Card.wizz";\nlet n = 0;\n</script><main><Card t={n}><p>{n}</p></Card><div><wizz:slot><b>{n}</b></wizz:slot></div><i>{n}</i></main>'))).template;
+  const targets = collectUpdateTargets(template);
+  assert.equal(targets.names.size, 3);
+  assert.equal(targets.conditional.size, 2, 'the slot content text and the fallback text');
+  const source = generateUpdateFunction(template, targets);
+  assert.match(source, /__wizzLists\.forEach/);
+  assert.match(source, /if \(__wizzTarget_1\) __wizzTarget_1\.nodeValue = String\(n\);/);
+  assert.match(source, /if \(__wizzTarget_2\) __wizzTarget_2\.nodeValue = String\(n\);/);
+  assert.match(source, /\n\s+__wizzTarget_3\.nodeValue = String\(n\);/);
+  assert.match(source, /__wizzComponent_1\.setProps\(\{ "t": n \}\)/);
+});

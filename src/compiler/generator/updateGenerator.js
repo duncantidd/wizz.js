@@ -43,7 +43,14 @@ function collectUpdateTargets(templateAST) {
       // both branches are walked explicitly.
       (node.consequent || []).forEach((child) => walk(child, true));
       (node.alternate || []).forEach((child) => walk(child, true));
-    } else if (node.type === 'Element' && node.componentId == null) {
+    } else if (node.type === 'Slot') {
+      // Fallback content exists only while no parent content is passed.
+      (node.children || []).forEach((child) => walk(child, true));
+    } else if (node.type === 'Element' && node.componentId != null) {
+      // Slot content is this component's markup rendered inside the child.
+      // It exists only while the child does, like a branch.
+      (node.children || []).forEach((child) => walk(child, true));
+    } else if (node.type === 'Element') {
       if ((node.attributes || []).some((attribute) => attribute.dynamic && hasDependencies(attribute))) {
         track(node, insideBranch);
       }
@@ -66,9 +73,13 @@ function collectUpdateTargets(templateAST) {
  */
 function generateUpdateFunction(templateAST, targets = collectUpdateTargets(templateAST)) {
   const builder = new CodeBuilder();
-  // Each lists and reactive if blocks both register a block updater.
+  // Each lists, reactive if blocks, slots, and slot content passed to a
+  // child (whose nested blocks run on this component's updates) all
+  // register a block updater.
   const hasBlockUpdater = (node) => node.type === 'EachBlock'
     || (node.type === 'IfBlock' && node.dependencies?.length > 0)
+    || node.type === 'Slot'
+    || (node.type === 'Element' && node.componentId != null && (node.children || []).length > 0)
     || (node.children || []).some(hasBlockUpdater)
     || (node.consequent || []).some(hasBlockUpdater)
     || (node.alternate || []).some(hasBlockUpdater);
@@ -116,6 +127,8 @@ function generateUpdateFunction(templateAST, targets = collectUpdateTargets(temp
             .dedent()
             .add('}');
         }
+        // Slot content updates through this component's update path.
+        (node.children || []).forEach(walk);
         return;
       }
 
@@ -132,6 +145,8 @@ function generateUpdateFunction(templateAST, targets = collectUpdateTargets(temp
       // updates like any other; the guards skip whichever branch is absent.
       (node.consequent || []).forEach(walk);
       (node.alternate || []).forEach(walk);
+    } else if (node.type === 'Slot') {
+      (node.children || []).forEach(walk);
     }
   }
 

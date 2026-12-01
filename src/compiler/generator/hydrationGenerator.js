@@ -2,7 +2,7 @@
 const { CodeBuilder } = require('./codeBuilder');
 const { CODES, compilerDiagnostic } = require('../diagnostics.js');
 const { buildComponentPropsSource, eventListenerParts } = require('./templateParts');
-const { createListEmitter, collectionRoot, listDropSource, itemComponentParts } = require('./listScopes');
+const { createListEmitter, collectionRoot, listDropSource, itemComponentParts, hasSlotContent } = require('./listScopes');
 const { analyzeBlocks, eachHasComponents, itemSliceKeySource, composeOrdinalSource, isEventAttribute, isReactiveIf, makerName, ifRecheckSource } = require('./blockScopes');
 const { attributeWriteSource, attributeValueSource, isBooleanAttribute } = require('./attributePolicy');
 
@@ -148,10 +148,9 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
   const componentRefs = new Map();
   const preAllocateRefs = (node) => {
     if (node.type === 'Element') {
-      if (importedNames.has(node.name)) {
-        componentRefs.set(node, nextReference());
-        return;
-      }
+      // Slot content tags (a component tag's children) are adopted by the
+      // slot adopter, at this function's scope like any other tag.
+      if (importedNames.has(node.name)) componentRefs.set(node, nextReference());
       (node.children || []).forEach(preAllocateRefs);
       return;
     }
@@ -159,6 +158,7 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
       (node.consequent || []).forEach(preAllocateRefs);
       (node.alternate || []).forEach(preAllocateRefs);
     }
+    if (node.type === 'Slot') (node.children || []).forEach(preAllocateRefs);
     // Component tags inside each bodies belong to their item records, which
     // hold their own per-row references; none is allocated here.
   };
@@ -172,6 +172,13 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
   for (const id of blocks.ifIds.values()) {
     builder.add(`  const __wizzIfScope_${id} = { lists: [], drop: [], mounts: [], nodes: [] };`);
     builder.add(`  let __wizzIfKey_${id} = 0;`);
+  }
+  // This component's own <wizz:slot>: the scope it adopted (the parent's
+  // content or the fallback), and the parent's commit, run once the walk
+  // passes.
+  if (blocks.slots) {
+    builder.add('  let __wizzOwnSlot = null;');
+    builder.add('  let __wizzOwnSlotCommit = null;');
   }
 
   // --- Delivered head adoption ---
@@ -611,12 +618,140 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
   function adoptItemComponent(componentNode, ref, scope) {
     const parts = itemComponentParts(componentNode);
     const keySource = itemSliceKeySource(componentNode, scope.ordinal);
+    // Slot content inside an item: the shared emitter builds the slot object
+    // (its fresh maker closes over the item), and the adopter below verifies
+    // the delivered content when the child reaches its <wizz:slot>.
+    const slotName = hasSlotContent(componentNode)
+      ? lists.emitItemSlot(builder, componentNode, scope, (holder) => emitItemSlotAdopter(componentNode, scope, holder))
+      : null;
     builder.add(`let ${parts.childVar} = null;`)
       .add('__wizzPendingAdoptions.push(() => {').indent()
-      .add(`${parts.childVar} = __wizzHydrate_${componentNode.name}.hydrateRoot(${ref}, ${parts.propsSource}, __wizzReadSlice(__wizzState, ${keySource}), __wizzHeadOwner + "/" + ${keySource});`)
+      .add(`${parts.childVar} = __wizzHydrate_${componentNode.name}.hydrateRoot(${ref}, ${parts.propsSource}, __wizzReadSlice(__wizzState, ${keySource}), __wizzHeadOwner + "/" + ${keySource}${slotName ? `, ${slotName}` : ''});`)
       .add(`${scope.drop}.push(() => ${parts.childVar}.destroy());`)
       .dedent().add('});');
     if (parts.setPropsSource) scope.updates.push(parts.setPropsSource);
+  }
+
+  /**
+   * Emits the adopter for slot content passed to a child inside an item. The
+   * child calls `adopt(parent, start)` at its <wizz:slot> during its own
+   * walk: the content is verified with the item walk (its own problems,
+   * listeners, and adoptions, so a failure leaves nothing behind) and the
+   * result is `{ scope, count, commit }`, or null. The child runs `commit`
+   * only once its whole walk passed; it attaches the listeners, adopts the
+   * content's children, and records the scope in the holder the item's
+   * update reads.
+   * @returns {string} The adopter's name.
+   */
+  function emitItemSlotAdopter(componentNode, scope, holder) {
+    const name = `__wizzItemSlotAdopt_${++referenceCounter}`;
+    const cursorRef = `__wizzCursor_${++referenceCounter}`;
+    builder.add(`function ${name}(__wizzParent, __wizzStart) {`).indent()
+      .add('const __wizzProblems = [];')
+      .add('const __wizzPendingListeners = [];')
+      .add('const __wizzPendingAdoptions = [];')
+      .add('const __wizzSlotScope = { lists: [], drop: [], mounts: [], nodes: [] };')
+      .add(`let ${cursorRef} = __wizzStart;`);
+    const branch = { updates: [], drop: '__wizzSlotScope.drop', nodes: '__wizzSlotScope.nodes', ordinal: scope.ordinal };
+    componentNode.children.forEach((child) => adoptItemChild(child, '__wizzParent', cursorRef, branch, true));
+    lists.emitScopeUpdater(builder, '__wizzSlotScope.lists', branch.updates);
+    builder.add(`return { scope: __wizzSlotScope, count: ${cursorRef} - __wizzStart, commit() {`).indent()
+      .add('for (const __wizzPending of __wizzPendingListeners) __wizzPending[3].push(__wizzOn(__wizzPending[0], __wizzPending[1], __wizzPending[2]));')
+      .add('for (const __wizzAdopt of __wizzPendingAdoptions) __wizzAdopt();')
+      .add(`${holder} = __wizzSlotScope;`)
+      .add(`__wizzSlotScope.drop.push(() => { if (${holder} === __wizzSlotScope) ${holder} = null; });`)
+      .dedent().add('} };')
+      .dedent().add('}');
+    return name;
+  }
+
+  /**
+   * Emits the adopter for slot content passed to a child outside any item,
+   * at this function's scope. It verifies the content with this component's
+   * own walk (into a scope record, with its own problems and pending queues),
+   * capturing update targets as a branch does. `commit` attaches the
+   * listeners, adopts the content's children, and records the scope in the
+   * factory-scope holder (`__wizzSlotScope_<componentId>`) that the create
+   * path's maker also fills.
+   */
+  function emitSlotAdopter(componentNode) {
+    const id = componentNode.componentId;
+    const cursorRef = nextReference();
+    builder.add(`  function __wizzSlotAdopt_${id}(__wizzParent, __wizzStart) {`).indent()
+      .add('  const __wizzProblems = [];')
+      .add('  const __wizzPendingListeners = [];')
+      .add('  const __wizzPendingAdoptions = [];')
+      .add('  const __wizzSlotScope = { lists: [], drop: [], mounts: [], nodes: [] };')
+      .add(`  let ${cursorRef} = __wizzStart;`);
+    // A <wizz:slot> forwarded inside this content (`<Panel><wizz:slot />
+    // </Panel>`) commits with this content, never with the whole walk: if
+    // the child that holds it remounts, the stale adoption must not commit.
+    if (blocks.slots) builder.add('  let __wizzOwnSlotCommit = null;');
+    const outerAdoptions = componentAdoptions;
+    const outerTargets = branchTargets;
+    componentAdoptions = [];
+    branchTargets = [];
+    branchDepth += 1;
+    componentNode.children.forEach((child) => emitChild(child, '__wizzParent', cursorRef, '__wizzSlotScope', true));
+    branchDepth -= 1;
+    const slotAdoptions = componentAdoptions;
+    const slotTargets = branchTargets;
+    componentAdoptions = outerAdoptions;
+    branchTargets = outerTargets;
+    if (slotTargets.length > 0) builder.add(`  __wizzSlotScope.drop.push(() => { ${slotTargets.join(' = ')} = null; });`);
+    builder.add('  if (__wizzProblems.length > 0) return null;')
+      .add(`  return { scope: __wizzSlotScope, count: ${cursorRef} - __wizzStart, commit() {`).indent();
+    slotAdoptions.forEach(emitComponentAdoption);
+    if (blocks.slots) builder.add('  if (__wizzOwnSlotCommit) __wizzOwnSlotCommit();');
+    builder.add('  for (const __wizzPending of __wizzPendingListeners) __wizzPending[3].push(__wizzOn(__wizzPending[0], __wizzPending[1], __wizzPending[2]));')
+      .add('  for (const __wizzAdopt of __wizzPendingAdoptions) __wizzAdopt();')
+      .add(`  __wizzSlotScope_${id} = __wizzSlotScope;`)
+      .add(`  __wizzSlotScope.drop.push(() => { if (__wizzSlotScope_${id} === __wizzSlotScope) __wizzSlotScope_${id} = null; });`)
+      .dedent().add('  } };')
+      .dedent().add('  }');
+  }
+
+  /**
+   * Adopts this component's own <wizz:slot>. With parent content, the
+   * parent's adopter verifies it (a null result is this walk's mismatch, so
+   * this component remounts inside its root with the parent's maker); its
+   * commit waits until the walk passes. Without, the fallback is adopted
+   * like a branch. Either way the scope becomes this component's to drop,
+   * and an anchor is created after the run, as for a block.
+   */
+  function emitOwnSlot(node, parentRef, cursorRef, sc, top) {
+    builder.add('  if (__wizzProblems.length === 0) {').indent()
+      .add('  if (__wizzSlot) {').indent()
+      .add(`  const __wizzSlotAdoption = __wizzSlot.adopt ? __wizzSlot.adopt(${parentRef}, ${cursorRef}) : null;`)
+      .add(`  if (!__wizzSlotAdoption) __wizzProblems.push('the slot content in <' + __wizzNodeTag(${parentRef}) + '> did not match');`)
+      .add('  else {').indent()
+      .add('  __wizzOwnSlot = __wizzSlotAdoption.scope;')
+      .add(`  ${cursorRef} += __wizzSlotAdoption.count;`)
+      .add('  __wizzOwnSlotCommit = __wizzSlotAdoption.commit;')
+      .dedent().add('  }')
+      .dedent().add('  } else {').indent()
+      .add('  __wizzOwnSlot = { lists: [], drop: [], mounts: [], nodes: [] };');
+    const fallback = hasSlotContent(node);
+    if (fallback) {
+      const outerTargets = branchTargets;
+      branchTargets = [];
+      branchDepth += 1;
+      node.children.forEach((child) => emitChild(child, parentRef, cursorRef, '__wizzOwnSlot', true));
+      branchDepth -= 1;
+      if (branchTargets.length > 0) builder.add(`  if (__wizzProblems.length === 0) __wizzOwnSlot.drop.push(() => { ${branchTargets.join(' = ')} = null; });`);
+      branchTargets = outerTargets;
+    }
+    builder.dedent().add('  }')
+      .dedent().add('  }');
+    const anchorName = `__wizzSlotAnchor_${++referenceCounter}`;
+    builder.add('  if (__wizzProblems.length === 0) {')
+      .add(`    const ${anchorName} = document.createTextNode('');`)
+      .add(`    ${parentRef}.insertBefore(${anchorName}, ${parentRef}.childNodes[${cursorRef}] || null);`)
+      .add(`    ${cursorRef} += 1;`);
+    if (top) builder.add(`    ${sc}.nodes.push(${anchorName});`);
+    if (fallback) builder.add(`    ${listsOf(sc)}.push((__wizzChanged) => { if (!__wizzSlot && __wizzOwnSlot) for (const __wizzSlotUpdate of __wizzOwnSlot.lists) __wizzSlotUpdate(__wizzChanged); });`);
+    builder.add(`    ${dropOf(sc)}.push((__wizzDetach) => { if (__wizzOwnSlot) __wizzDropScope(__wizzOwnSlot, __wizzDetach ? ${parentRef} : null); });`)
+      .add('  }');
   }
 
   function adoptItemChild(child, parentRef, cursorRef, scope, top) {
@@ -727,7 +862,20 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
     const cursorRef = nextReference();
     builder.add(`  let ${cursorRef} = 0;`);
 
-    const emitFlattenedChild = (child, childScope, top) => {
+    children.forEach((child) => emitChild(child, parentRef, cursorRef, sc, false));
+
+    // Every template position was consumed: the flattened child count must
+    // match exactly, including the empty run an untaken branch leaves behind.
+    builder.add('  if (__wizzProblems.length === 0) {');
+    builder.add(`    if (${cursorRef} !== ${parentRef}.childNodes.length) {`);
+    builder.add(`      __wizzProblems.push('expected ' + ${cursorRef} + ' child nodes in <' + __wizzNodeTag(${parentRef}) + '>, found ' + ${parentRef}.childNodes.length);`);
+    builder.add('    }');
+    builder.add('  }');
+  }
+
+  // Emits the adoption of one flattened child at the cursor: the shared step
+  // of walkChildren, branch adoption, slot fallbacks, and slot adopters.
+  function emitChild(child, parentRef, cursorRef, childScope, top) {
       if (child.type === 'Text') {
         emitTextChild(child, parentRef, cursorRef, childScope, top);
         return;
@@ -750,39 +898,29 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
         return;
       }
       if (child.type === 'IfBlock') {
-        emitIfBlock(child, parentRef, cursorRef, emitFlattenedChild, childScope, top);
+        emitIfBlock(child, parentRef, cursorRef, (branchChild, branchScope, branchTop) => emitChild(branchChild, parentRef, cursorRef, branchScope, branchTop), childScope, top);
         return;
       }
       if (child.type === 'EachBlock') {
         emitEachBlock(child, parentRef, cursorRef, childScope, top);
         return;
       }
+      if (child.type === 'Slot') {
+        emitOwnSlot(child, parentRef, cursorRef, childScope, top);
+        return;
+      }
       throw compilerDiagnostic(CODES.generator.hydrationUnsupportedNode, `Hydration does not support ${child.type} nodes.`);
-    };
-
-    children.forEach((child) => emitFlattenedChild(child, sc, false));
-
-    // Every template position was consumed: the flattened child count must
-    // match exactly, including the empty run an untaken branch leaves behind.
-    builder.add('  if (__wizzProblems.length === 0) {');
-    builder.add(`    if (${cursorRef} !== ${parentRef}.childNodes.length) {`);
-    builder.add(`      __wizzProblems.push('expected ' + ${cursorRef} + ' child nodes in <' + __wizzNodeTag(${parentRef}) + '>, found ' + ${parentRef}.childNodes.length);`);
-    builder.add('    }');
-    builder.add('  }');
   }
 
-  const componentAdoptions = [];
-  emitTargetCapture('__wizzRoot', rootNode);
-  emitDataWizzIdCheck('__wizzRoot', rootNode);
-  emitListenerCollection('__wizzRoot', rootNode);
-  walkChildren(rootNode, '__wizzRoot');
-
-  // Component adoption runs only after the whole walk passes: a mismatching
-  // parent falls back to a full client render, which mounts its own children.
-  for (const adoption of componentAdoptions) {
+  // Emits the adoption of one component tag through its hydratable module.
+  // Slot content goes along as `{ make, adopt }`: the create path's maker
+  // for a fresh mount, and the adopter for the delivered content.
+  function emitComponentAdoption(adoption) {
     const componentNode = adoption.node;
     const idLiteral = JSON.stringify(String(componentNode.componentId));
     const headOwnerArg = headActive ? `, __wizzHeadOwner + ${JSON.stringify(`/${componentNode.componentId}`)}` : '';
+    const slotted = hasSlotContent(componentNode);
+    const slotArg = slotted ? `, { make: __wizzSlotMake_${componentNode.componentId}, adopt: __wizzSlotAdopt_${componentNode.componentId} }` : '';
     const childName = `__wizzChild_${componentNode.componentId}`;
     const hasReactiveProps = (componentNode.attributes || []).some((attribute) => attribute.dynamic && attribute.dependencies?.length > 0);
     // A tag in any conditional branch has a ref only when its branch was the
@@ -792,7 +930,7 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
       ? `  if (__wizzProblems.length === 0 && ${adoption.ref}) {`
       : '  if (__wizzProblems.length === 0) {').indent();
     builder.add(`    const __wizzSlice_${componentNode.componentId} = __wizzReadSlice(__wizzState, ${idLiteral});`);
-    builder.add(`    const ${childName} = __wizzHydrate_${componentNode.name}.hydrateRoot(${adoption.ref}, ${buildComponentPropsSource(componentNode)}, __wizzSlice_${componentNode.componentId}${headOwnerArg});`);
+    builder.add(`    const ${childName} = __wizzHydrate_${componentNode.name}.hydrateRoot(${adoption.ref}, ${buildComponentPropsSource(componentNode)}, __wizzSlice_${componentNode.componentId}${headOwnerArg}${slotArg});`);
     if (adoption.sc) {
       // Owned by the branch scope rather than the component-wide list, so
       // replacing the branch destroys the child.
@@ -805,11 +943,40 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
     if (hasReactiveProps) {
       builder.add(`    __wizzComponent_${componentNode.componentId} = ${childName};`);
     }
+    if (slotted) {
+      // The slot content's nested blocks run on this component's updates.
+      const holder = `__wizzSlotScope_${componentNode.componentId}`;
+      builder.add(`    ${listsOf(adoption.sc)}.push((__wizzChanged) => { if (${holder}) for (const __wizzSlotUpdate of ${holder}.lists) __wizzSlotUpdate(__wizzChanged); });`);
+    }
     builder.dedent().add('  }');
   }
+
+  let componentAdoptions = [];
+  // Slot adopters for every tag outside an {#each} that passes slot content
+  // (tags inside items get theirs inside the item's adoption function).
+  (function collectSlotted(node, insideEach) {
+    if (node.type === 'Element' && !insideEach && importedNames.has(node.name) && hasSlotContent(node)) emitSlotAdopter(node);
+    if (node.type === 'IfBlock') {
+      (node.consequent || []).forEach((child) => collectSlotted(child, insideEach));
+      (node.alternate || []).forEach((child) => collectSlotted(child, insideEach));
+      return;
+    }
+    (node.children || []).forEach((child) => collectSlotted(child, insideEach || node.type === 'EachBlock'));
+  })(rootNode, false);
+  emitTargetCapture('__wizzRoot', rootNode);
+  emitDataWizzIdCheck('__wizzRoot', rootNode);
+  emitListenerCollection('__wizzRoot', rootNode);
+  walkChildren(rootNode, '__wizzRoot');
+
+  // Component adoption runs only after the whole walk passes: a mismatching
+  // parent falls back to a full client render, which mounts its own children.
+  componentAdoptions.forEach(emitComponentAdoption);
   if (itemAdoptions) {
     builder.add('  if (__wizzProblems.length === 0) for (const __wizzAdopt of __wizzPendingAdoptions) __wizzAdopt();');
   }
+  // The parent's content in this component's slot adopts its own listeners
+  // and children once this walk has passed.
+  if (blocks.slots) builder.add('  if (__wizzProblems.length === 0 && __wizzOwnSlotCommit) __wizzOwnSlotCommit();');
 
   // Consume the run only after every claim succeeded: any node still tagged
   // with a delivery owner was not adopted by any component, so the delivery

@@ -80,7 +80,12 @@ const CODES = Object.freeze({
     reservedWordInExpression: 'WIZZ-P061',
     unsupportedBinding: 'WIZZ-P062',
     invalidBindingTarget: 'WIZZ-P063',
-    conflictingBinding: 'WIZZ-P064'
+    conflictingBinding: 'WIZZ-P064',
+    // Default slots (milestone 25 step 3): one <wizz:slot> per component, no
+    // attributes, inside an element and outside {#each} bodies.
+    duplicateSlot: 'WIZZ-P065',
+    slotAttributes: 'WIZZ-P066',
+    slotPlacement: 'WIZZ-P067'
   }),
   // Reserved for the analyze stage; no author-facing analyze diagnostics
   // exist today (dependency analysis and ID assignment cannot fail on
@@ -101,6 +106,9 @@ const CODES = Object.freeze({
     // #70). The code stays reserved and is never reused or thrown.
     eventInsideEach: 'WIZZ-G006',
     propAttributeNameInvalid: 'WIZZ-G007',
+    // Retired in syntax 1.9.0: component tags take children, rendered at
+    // the child's <wizz:slot> (milestone 25). The code stays reserved and is
+    // never reused or thrown.
     componentChildrenUnsupported: 'WIZZ-G008',
     missingComponentId: 'WIZZ-G009',
     componentOutsideElement: 'WIZZ-G010',

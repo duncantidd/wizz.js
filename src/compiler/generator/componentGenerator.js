@@ -427,11 +427,20 @@ function generateComponent(astPayload, options = {}) {
   // closure; the default emission is unchanged.
   // `__wizzAnchor` is the node a parent wants this root inserted before, so a
   // child that mounts after its parent still lands at its template position.
-  const mountSignature = 'export default function mountComponent(__wizzHost, __wizzProps = {}, __wizzAnchor = null) {';
+  // A component with a <wizz:slot> takes the parent's slot content as a
+  // trailing `__wizzSlot` argument (`{ make, adopt? }`, or null), on every
+  // entry a parent calls. Components without one keep their signatures.
+  const slotted = blocks.slots;
+  const mountSignature = slotted
+    ? 'export default function mountComponent(__wizzHost, __wizzProps = {}, __wizzAnchor = null, __wizzSlot = null) {'
+    : 'export default function mountComponent(__wizzHost, __wizzProps = {}, __wizzAnchor = null) {';
+  // The slot argument's tail for a __wizzMountInstance call that passes no
+  // owner path.
+  const slotTail = slotted ? (headActive ? ', null, __wizzSlot' : ', __wizzSlot') : '';
   if (hydratable) {
     builder.add(mountSignature)
           .indent()
-          .add('return __wizzMountInstance(__wizzHost, __wizzProps, __wizzAnchor, false, null, false);')
+          .add(`return __wizzMountInstance(__wizzHost, __wizzProps, __wizzAnchor, false, null, false${slotTail});`)
           .dedent()
           .add('}')
           .add('')
@@ -441,22 +450,26 @@ function generateComponent(astPayload, options = {}) {
           .dedent()
           .add('}')
           .add('')
-          .add(headActive
-            ? 'export function hydrateRoot(__wizzRoot, __wizzProps = {}, __wizzState = null, __wizzOwnerPath = null) {'
-            : 'export function hydrateRoot(__wizzRoot, __wizzProps = {}, __wizzState = null) {')
+          // The slot is always the fifth argument: a parent passes an owner
+          // path fourth without knowing whether this module uses it.
+          .add(slotted
+            ? 'export function hydrateRoot(__wizzRoot, __wizzProps = {}, __wizzState = null, __wizzOwnerPath = null, __wizzSlot = null) {'
+            : headActive
+              ? 'export function hydrateRoot(__wizzRoot, __wizzProps = {}, __wizzState = null, __wizzOwnerPath = null) {'
+              : 'export function hydrateRoot(__wizzRoot, __wizzProps = {}, __wizzState = null) {')
           .indent()
           .add('// Nested adoption entry: __wizzRoot is already in the parent\'s DOM at')
           .add('// the component tag\'s position, so a mismatch remounts inside it')
           .add('// and never detaches anything from the parent tree.')
           .add(headActive
-            ? 'return __wizzMountInstance(__wizzRoot, __wizzProps, null, true, __wizzState, true, __wizzOwnerPath);'
-            : 'return __wizzMountInstance(__wizzRoot, __wizzProps, null, true, __wizzState, true);')
+            ? `return __wizzMountInstance(__wizzRoot, __wizzProps, null, true, __wizzState, true, __wizzOwnerPath${slotted ? ', __wizzSlot' : ''});`
+            : `return __wizzMountInstance(__wizzRoot, __wizzProps, null, true, __wizzState, true${slotted ? ', __wizzSlot' : ''});`)
           .dedent()
           .add('}')
           .add('')
           .add(headActive
-            ? 'function __wizzMountInstance(__wizzHost, __wizzProps, __wizzAnchor, __wizzHydrating, __wizzState, __wizzAdoptSelf, __wizzOwnerPath) {'
-            : 'function __wizzMountInstance(__wizzHost, __wizzProps, __wizzAnchor, __wizzHydrating, __wizzState, __wizzAdoptSelf) {')
+            ? `function __wizzMountInstance(__wizzHost, __wizzProps, __wizzAnchor, __wizzHydrating, __wizzState, __wizzAdoptSelf, __wizzOwnerPath${slotted ? ', __wizzSlot' : ''}) {`
+            : `function __wizzMountInstance(__wizzHost, __wizzProps, __wizzAnchor, __wizzHydrating, __wizzState, __wizzAdoptSelf${slotted ? ', __wizzSlot' : ''}) {`)
           .indent();
   } else {
     builder.add(mountSignature)
@@ -770,7 +783,9 @@ function generateComponent(astPayload, options = {}) {
         builder.add(`${declaration.name} = __wizzPersistHydration.${declaration.name};`);
       }
     }
-    builder.add('if (__wizzHydrating && !__wizzAdopted) return __wizzMountInstance(__wizzHost, __wizzProps, null, false, null, false);')
+    // A mismatch remounts with the same slot, so the fresh mount builds the
+    // parent's content through its maker.
+    builder.add(`if (__wizzHydrating && !__wizzAdopted) return __wizzMountInstance(__wizzHost, __wizzProps, null, false, null, false${slotTail});`)
           .add('const __wizzRoot = __wizzHydrating ? __wizzAdopted.node : __wizzCreate(__wizzCtx);')
           .add('const __wizzChildren = __wizzHydrating ? __wizzAdopted.__wizzChildren : __wizzRoot.__wizzChildComponents;')
           .add('const __wizzLists = __wizzHydrating ? __wizzAdopted.__wizzLists : __wizzRoot.__wizzListUpdates;')

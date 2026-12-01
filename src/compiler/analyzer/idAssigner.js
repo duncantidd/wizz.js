@@ -28,7 +28,10 @@ function assignNodeIds(astPayload) {
       if (importedNames.has(node.name)) {
         node.componentId = nextComponentId;
         nextComponentId += 1;
-        // Component tags have no children of their own to target.
+        // A component tag creates no element of its own. Its children are
+        // slot content (milestone 25): this component's markup, rendered
+        // inside the child, so they are stamped and numbered like any other.
+        for (const child of node.children || []) walk(child);
         return;
       }
 

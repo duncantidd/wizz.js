@@ -534,3 +534,30 @@ test('each bodies parse nested if and each blocks', () => {
   assert.equal(nestedIf.alternate[0].name, 'i');
   assert.deepEqual([nestedEach.type, nestedEach.collection, nestedEach.item], ['EachBlock', 'row.cells', 'cell']);
 });
+
+// Milestone 25 step 3: the default slot.
+test('parses <wizz:slot> self-closing or with fallback children, inside elements and blocks', () => {
+  const [section] = parseTemplate(tokenize('<section><wizz:slot /></section>')).children;
+  assert.deepEqual(section.children.map((node) => [node.type, node.name, node.children.length]), [['Slot', 'wizz:slot', 0]]);
+  const [withFallback] = parseTemplate(tokenize('<div><wizz:slot><i>none</i> yet</wizz:slot></div>')).children;
+  assert.deepEqual(withFallback.children[0].children.map((node) => node.type), ['Element', 'Text']);
+  // Inside an {#if} branch and inside slot content passed on to a child.
+  assert.doesNotThrow(() => parseTemplate(tokenize('<div>{#if open}<wizz:slot />{/if}</div>')));
+  assert.doesNotThrow(() => parseTemplate(tokenize('<div><Panel><wizz:slot /></Panel></div>')));
+});
+
+test('rejects a second slot, slot attributes, and slots at the root or in each bodies', () => {
+  const code = (source) => {
+    try { parseTemplate(tokenize(source)); } catch (error) { return [error.code, error.message]; }
+    return null;
+  };
+  assert.deepEqual(code('<div><wizz:slot /><p><wizz:slot>x</wizz:slot></p></div>'), ['WIZZ-P065', 'A component can declare only one <wizz:slot> at 1:22.']);
+  assert.equal(code('<div>{#if a}<wizz:slot />{:else}<wizz:slot />{/if}</div>')[0], 'WIZZ-P065', 'one per template, even across branches');
+  assert.deepEqual(code('<div><wizz:slot name="x" /></div>'), ['WIZZ-P066', '<wizz:slot> does not accept attributes at 1:6.']);
+  assert.equal(code('<div><wizz:slot a="1">x</wizz:slot></div>')[0], 'WIZZ-P066');
+  assert.deepEqual(code('<wizz:slot />'), ['WIZZ-P067', '<wizz:slot> must be placed inside an element, not at the template root, at 1:1.']);
+  assert.equal(code('<ul>{#each xs as x}<li><wizz:slot /></li>{/each}</ul>')[0], 'WIZZ-P067');
+  assert.equal(code('<ul>{#each xs as x}<li><Card><wizz:slot /></Card></li>{/each}</ul>')[0], 'WIZZ-P067');
+  // Inside the head block the head rules apply first.
+  assert.equal(code('<wizz:head><wizz:slot /></wizz:head><main></main>')[0], 'WIZZ-P007');
+});

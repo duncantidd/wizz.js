@@ -11,6 +11,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added — The Default Slot, `<wizz:slot>` (milestone 25, step 3; compiler 1.28.0 → 1.29.0, syntax 1.8.0 → 1.9.0, output 1.15.0 → 1.16.0)
+
+#### Versions
+
+- Syntax minor: component tags take children, and `<wizz:slot>` is a new template element. Output minor: an optional trailing `slot` argument on `mountComponent(target, props, anchor, slot)` and `hydrateRoot(rootNode, props, state, ownerPath, slot)`, and an optional `slot` render option on server `renderComponent(props, options)`, all for components that declare a slot. Modules without slots or slot content are byte-identical apart from the version banner. Compiler minor with them; `package.json` moves to 1.29.0 in lockstep.
+- **WIZZ-G008 is retired.** It stays in the catalog, reserved and never reused, and is no longer thrown.
+- New parser codes: **WIZZ-P065** (a second `<wizz:slot>` in one template), **WIZZ-P066** (attributes on `<wizz:slot>`), **WIZZ-P067** (a `<wizz:slot>` at the template root or inside an `{#each}` body).
+
+#### Added
+
+- Content between `<Card>` and `</Card>` renders where Card's template places `<wizz:slot />`. `<wizz:slot>fallback</wizz:slot>` renders when the parent passes no content; whitespace-only content counts as none (`hasSlotContent()`). The content compiles in the parent's scope: it reads the parent's state, runs the parent's handlers, is styled by the parent's scoped CSS, and updates through the parent's update path. The child decides where it renders and when it exists, and tears it down (listeners, nested blocks, and child components) with itself or with the branch that holds the slot. A component may forward its own slot into a child's content (`<Panel><wizz:slot /></Panel>`).
+- Create path: the parent emits a factory-scope maker per tag with content (`__wizzSlotMake_<componentId>`), shaped like an `{#if}` branch maker, that records its scope in a holder (`__wizzSlotScope_<componentId>`) and nulls its update targets on drop. The child mount call gets `{ make }` as its fourth argument, and the parent runs the holder's `lists` on its own updates. Content inside an `{#each}` item uses item-local makers and holders (`emitItemSlot()` in `listScopes.js`) and re-renders with its row. The child opens `__wizzSlot.make(parent, anchor)` or its fallback maker at the slot, defers the content's mounts with its own, and drops the scope through `__wizzDropScope`.
+- Server rendering: the parent passes `{ slot }`, a function that renders the content with the parent's own emitters and returns its markup. The child renders it (or the fallback) between `<!-- -->` markers. Components in the content keep the parent's state keys and head owners. `assertServerRenderable` gates the content like the rest of the template.
+- Hydration: the parent emits a slot adopter (`__wizzSlotAdopt_<componentId>`, item-local inside rows) and passes `{ make, adopt }` to the child's `hydrateRoot`. At its slot the child calls `adopt(parent, start)`, which verifies the content with the parent's walk into a scope record, with its own problems and pending queues, and returns `{ scope, count, commit }` or null. The child commits (listeners, the content's children, the holder) only after its whole walk passed. A null result, or any later mismatch in the child, remounts the child inside its root with the parent's `make`, so nothing from the failed adoption is committed and the parent is never detached. A forwarded slot commits with the content that holds it.
+- `idAssigner` walks into component tags' children, so slot content gets the parent's `data-wizz-id`, `data-wizz-s`, and component ids. `collectUpdateTargets` and `generateUpdateFunction` treat slot content and slot fallbacks as conditional (branch-like) targets. `analyzeBlocks()` reports `slots` and treats listeners in slot content and fallbacks as scope-owned.
+
+#### Tests
+
+- `templateParser.test.js`: slot parsing (self-closing, fallback, inside branches, forwarded) and P065/P066/P067 with locations. `idAssigner.test.js`: stamping and numbering inside slot content. `updateGenerator.test.js`, `blockScopes.test.js`, `domGenerator.test.js`, `serverGenerator.test.js`, and `hydrationGenerator.test.js`: emission of makers, holders, the child's slot block, signatures, server `slot()` and markers, adopters, `{ make, adopt }`, the commit, and item-local variants. Tests that pinned the G008 rejection now pin acceptance, and gating inside slot content.
+- `test/hydration.test.js` runs every behavior on a fresh mount and on adopted server markup: content driven by the parent's state, handlers, blocks, and lists; the child dropping and rebuilding the content; fallbacks (none and whitespace-only); components and a slotted component inside content; content inside keyed rows; a slot directly in the child's branch; and a slot forwarded through three modules. Hydration-only tests cover zero-creation adoption, parent-keyed slices for components in content, and a mismatch inside content remounting only the child (one warning, the parent's nodes kept, the content live).
+- `test/benchmarks.test.js` adds `benchmark-slotted.wizz` / `benchmark-layout.wizz`: a layout renders a 1,000-row list as slot content. A parent change costs exactly two text writes (the slot's text and the layout's prop), the list updates through the parent, and destroy releases every listener.
+- `scripts/mcpTools.test.js`: G008 cases become compile-success checks, P065–P067 join the limit cases, and the contract text is pinned for the slot.
+
+#### Docs
+
+- README: a "Slots" section with a layout example, the component-tag rule, and the template limits table (regenerated from `TEMPLATE_LIMITS`). The MCP `language_contract`, the compiler, generator, and parser READMEs, and the version notes describe the slot and the module surface.
+
 ### Added — Nested Blocks Inside `{#each}` Bodies (milestone 25, step 2; compiler 1.27.0 → 1.28.0, syntax 1.7.0 → 1.8.0, output 1.14.0 → 1.15.0)
 
 #### Versions

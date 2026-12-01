@@ -135,10 +135,13 @@ test('pins the current contract versions so bumps are deliberate', () => {
   // compiler 1.28.0 / syntax 1.8.0 / output 1.15.0: milestone 25 step 2,
   // nested {#if}/{#each} in each bodies (WIZZ-G005 retired) and member-path
   // collections, through one list emitter shared by create() and hydration.
+  // compiler 1.29.0 / syntax 1.9.0 / output 1.16.0: milestone 25 step 3,
+  // the default slot (WIZZ-G008 retired; WIZZ-P065 to P067 added) and the
+  // optional trailing slot argument on mountComponent and hydrateRoot.
   assert.deepEqual({ ...VERSIONS }, {
-    compiler: '1.28.0',
-    syntax: '1.8.0',
-    output: '1.15.0'
+    compiler: '1.29.0',
+    syntax: '1.9.0',
+    output: '1.16.0'
   });
 });
 
@@ -155,7 +158,7 @@ test('the version table is frozen so callers cannot mutate the contract', () => 
     'use strict';
     VERSIONS.syntax = '9.9.9';
   }, TypeError);
-  assert.equal(VERSIONS.syntax, '1.8.0');
+  assert.equal(VERSIONS.syntax, '1.9.0');
 });
 
 test('the compiler major version leads or matches every contract major version', () => {

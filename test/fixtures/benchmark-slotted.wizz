@@ -1,0 +1,16 @@
+<script>
+  import Layout from './benchmark-layout.wizz';
+
+  let count = 0;
+  let rows = Array.from({ length: 1000 }, (unused, index) => ({ id: index, label: 'Row ' + index }));
+
+  function bump() {
+    count += 1;
+  }
+
+  function relabel() {
+    rows = rows.map((row) => (row.id % 10 === 0 ? { id: row.id, label: row.label + '!' } : row));
+  }
+</script>
+
+<main><button on:click={bump}>Bump</button><button on:click={relabel}>Relabel</button><Layout title={'Page ' + count}><p on:click={bump}>{count}</p><ul>{#each rows as row (row.id)}<li>{row.label}</li>{/each}</ul></Layout></main>

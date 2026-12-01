@@ -15,6 +15,10 @@ const STYLE_BLOCK_NAME = 'wizz:style';
 // A plain <style> keeps HTML's global-stylesheet meaning in ordinary markup,
 // so it is never silently accepted as the scoped form.
 const PLAIN_STYLE_ELEMENT_NAME = 'style';
+// The default slot (milestone 25 step 3): where a component renders the
+// content its parent passes between <Card> and </Card>. Its own children
+// are the fallback, rendered when the parent passes none.
+const SLOT_NAME = 'wizz:slot';
 
 // Elements whose rendered content the HTML tree builder strips a single
 // leading newline from — one immediately after the start tag and one
@@ -65,6 +69,29 @@ function parseTemplate(tokens) {
   // know the context is a head block even when the current parent is one of
   // its elements (e.g. <title>).
   let headDepth = 0;
+  // The template's <wizz:slot>, once seen: a component has one default slot.
+  let slotSeen = false;
+
+  // Validates a <wizz:slot> start tag and returns its node. A slot renders
+  // inside an element (the template root must stay an element), never in an
+  // {#each} body (its content would need one instance per row), carries no
+  // attributes, and appears once per template.
+  const createSlot = (token, at) => {
+    if (token.attributes && token.attributes.length > 0) {
+      throw compilerDiagnostic(CODES.parser.slotAttributes, `<wizz:slot> does not accept attributes at ${at}.`);
+    }
+    if (stack.length === 1) {
+      throw compilerDiagnostic(CODES.parser.slotPlacement, `<wizz:slot> must be placed inside an element, not at the template root, at ${at}.`);
+    }
+    if (stack.some((node) => node.type === 'EachBlock')) {
+      throw compilerDiagnostic(CODES.parser.slotPlacement, `<wizz:slot> cannot be placed inside an {#each} body at ${at}.`);
+    }
+    if (slotSeen) {
+      throw compilerDiagnostic(CODES.parser.duplicateSlot, `A component can declare only one <wizz:slot> at ${at}.`);
+    }
+    slotSeen = true;
+    return { type: 'Slot', name: SLOT_NAME, children: [], loc: token.loc };
+  };
 
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
@@ -131,6 +158,13 @@ function parseTemplate(tokens) {
         }
         if (token.name === PLAIN_STYLE_ELEMENT_NAME) {
           throw compilerDiagnostic(CODES.parser.plainStyleBlock, `Plain <style> blocks are not supported — use <wizz:style> for scoped component styles at ${at}.`);
+        }
+        if (token.name === SLOT_NAME) {
+          // Its children, up to </wizz:slot>, are the fallback content.
+          const slot = createSlot(token, at);
+          currentParent.children.push(slot);
+          pushNode(slot);
+          break;
         }
         const element = {
           type: 'Element',
@@ -213,6 +247,10 @@ function parseTemplate(tokens) {
         }
         if (token.name === PLAIN_STYLE_ELEMENT_NAME) {
           throw compilerDiagnostic(CODES.parser.plainStyleBlock, `Plain <style> blocks are not supported — use <wizz:style> for scoped component styles at ${at}.`);
+        }
+        if (token.name === SLOT_NAME) {
+          currentParent.children.push(createSlot(token, at));
+          break;
         }
         const element = {
           type: 'Element',
