@@ -43,6 +43,7 @@ function createReleaseTarball(destination) {
   fs.copyFileSync(path.join(root, 'scripts', 'cli.js'), path.join(packageDirectory, 'scripts', 'cli.js'));
   fs.copyFileSync(path.join(root, 'scripts', 'dev.js'), path.join(packageDirectory, 'scripts', 'dev.js'));
   fs.copyFileSync(path.join(root, 'scripts', 'apiRoutes.js'), path.join(packageDirectory, 'scripts', 'apiRoutes.js'));
+  fs.copyFileSync(path.join(root, 'scripts', 'publicFiles.js'), path.join(packageDirectory, 'scripts', 'publicFiles.js'));
   // Required by cli.js at top level: the MCP server and its two layers.
   fs.copyFileSync(path.join(root, 'scripts', 'mcp.js'), path.join(packageDirectory, 'scripts', 'mcp.js'));
   fs.copyFileSync(path.join(root, 'scripts', 'mcpProtocol.js'), path.join(packageDirectory, 'scripts', 'mcpProtocol.js'));

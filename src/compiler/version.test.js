@@ -146,8 +146,11 @@ test('pins the current contract versions so bumps are deliberate', () => {
   // compiler 1.31.0: milestone 27 step 1, the author error page (a project
   // convention, a manifest export, and router and server behavior); syntax
   // and output unchanged.
+  // compiler 1.32.0: milestone 27 step 2, the public/ directory (copied into
+  // dist as is, served from source in development); syntax and output
+  // unchanged.
   assert.deepEqual({ ...VERSIONS }, {
-    compiler: '1.31.0',
+    compiler: '1.32.0',
     syntax: '1.10.0',
     output: '1.17.0'
   });

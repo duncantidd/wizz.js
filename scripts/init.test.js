@@ -16,13 +16,15 @@ const {
 const { runCli } = require('./cli.js');
 
 const TEMPLATES = TEMPLATE_SETS.sample;
-const BARE_PATHS = ['README.md', 'index.html', 'src/App.wizz'];
+const BARE_PATHS = ['README.md', 'index.html', 'public/favicon.svg', 'src/App.wizz'];
 
 const EXPECTED_PATHS = [
   'README.md',
   'index.html',
   'App.css',
+  'public/favicon.svg',
   'src/App.wizz',
+  'src/Error.wizz',
   'src/pages/Home.wizz',
   'src/components/Counter.wizz',
   'src/components/Card.wizz',
@@ -186,7 +188,7 @@ test('the scaffolded project serves / and /home with SSR state and builds cleanl
     path.join(projectDirectory, 'dist'),
     logger
   );
-  assert.deepEqual(buildResult, { compiledCount: 6, failedCount: 0 });
+  assert.deepEqual(buildResult, { compiledCount: 7, failedCount: 0 });
 
   const manifest = fs.readFileSync(path.join(projectDirectory, 'dist', 'runtime', 'routes.js'), 'utf8');
   assert.match(manifest, /"routePath": "\/"/);
@@ -242,8 +244,9 @@ test('the bare template writes only the shell, placeholder App, and README', (t)
     assert.equal(fs.readFileSync(path.join(target, templatePath), 'utf8'), TEMPLATE_SETS.bare[templatePath]);
   }
   // No sample surface at all — not even empty directories.
-  assert.deepEqual(fs.readdirSync(target).sort(), ['README.md', 'index.html', 'src']);
+  assert.deepEqual(fs.readdirSync(target).sort(), ['README.md', 'index.html', 'public', 'src']);
   assert.deepEqual(fs.readdirSync(path.join(target, 'src')), ['App.wizz']);
+  assert.deepEqual(fs.readdirSync(path.join(target, 'public')), ['favicon.svg']);
 });
 
 test('an unknown or inherited template name is refused before anything is written', (t) => {
@@ -267,7 +270,7 @@ test('--bare --force over an existing sample project refuses on the shared files
 
   assert.throws(
     () => initProject(target, { template: 'bare', force: true }),
-    /Refusing to overwrite existing file\(s\): README\.md, index\.html, src\/App\.wizz\./
+    /Refusing to overwrite existing file\(s\): README\.md, index\.html, public\/favicon\.svg, src\/App\.wizz\./
   );
   for (const templatePath of EXPECTED_PATHS) {
     assert.equal(fs.readFileSync(path.join(target, templatePath), 'utf8'), before[templatePath]);
@@ -632,7 +635,7 @@ test('the bare project builds and serves with no warnings, notes, or errors', as
     // No stylesheet of any kind was produced or linked.
     assert.equal(fs.existsSync(path.join(outputDirectory, 'App.css')), false);
     assert.equal(fs.existsSync(path.join(outputDirectory, 'wizz.css')), false);
-    assert.doesNotMatch(fs.readFileSync(path.join(outputDirectory, 'index.html'), 'utf8'), /<link\b/i);
+    assert.doesNotMatch(fs.readFileSync(path.join(outputDirectory, 'index.html'), 'utf8'), /<link\b[^>]*rel="stylesheet"/i);
     const manifest = fs.readFileSync(path.join(outputDirectory, 'runtime', 'routes.js'), 'utf8');
     assert.match(manifest, /"routePath": "\/"/);
     assert.match(manifest, /"serverModulePath": "\.\.\/App\.server\.js"/);

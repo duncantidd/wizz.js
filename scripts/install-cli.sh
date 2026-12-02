@@ -76,7 +76,7 @@ if [ "$install_mode" = "local" ]; then
   cp -R "$source_directory/src" "$staging_directory/src"
   mkdir -p "$staging_directory/scripts"
   cp "$source_directory/scripts/cli.js" "$source_directory/scripts/dev.js" \
-     "$source_directory/scripts/apiRoutes.js" \
+     "$source_directory/scripts/apiRoutes.js" "$source_directory/scripts/publicFiles.js" \
      "$source_directory/scripts/mcp.js" "$source_directory/scripts/mcpProtocol.js" \
      "$source_directory/scripts/mcpTools.js" \
      "$source_directory/scripts/init.js" "$source_directory/scripts/initTemplates.js" \

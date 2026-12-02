@@ -11,6 +11,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added — A `public/` directory for static files (milestone 27, step 2; compiler 1.31.0 → 1.32.0)
+
+- Files in `public/`, beside the located `index.html` shell, are copied into the `dist/` root byte for byte, nested paths included, after the shell. `--compact` copies them unchanged too. A project without a shell copies none, and a project without `public/` builds exactly as before.
+- New `scripts/publicFiles.js` (shipped in the package and the local install) holds the shared rules: `findPublicDirectory`, `listPublicFiles`, `publicPathRefusal`, `collectBuildOwnedPaths`, and `requestPathToPublicPath`.
+- Collisions fail the build as counted failures, never throws. Each names both paths (`Public file <public/x> collides with <dist/x>: <reason>.`), and no public file is copied when any is refused. Refused paths, compared case-insensitively:
+  - the build-written root files `index.html`, `App.css`, `wizz.css`, `package.json`, `server.mjs`;
+  - the trees `runtime/`, `components/`, `pages/`, `api/`, `_wizz/`;
+  - `server/`, with its own reason, because `/server/**` is never served;
+  - every module and map compiled from a `.wizz` file (`.js`, `.server.js`, `.hydrate.js`, and their `.map`s), and every non-root page route path (`public/home` against `/home`).
+- `--json` reports each refusal as an uncoded error record with `file: null`.
+- An output directory that equals, contains, or sits inside `public/` (for example `wizz build components public`), or an input directory that is `public/`, fails the build with a single refusal. Before, a later build would have read its own output as public files.
+- Dotfiles and dot-directories (`.env`, `.DS_Store`, `.well-known/`) are never copied or served. A symlink that resolves outside `public/`, or that dangles, is skipped with `Note: skipped public/<path>: <reason>.` A symlink inside `public/` is copied as its target, and a directory loop terminates.
+- `wizz dev` serves public files from source on each request, so edits and new files show without a rebuild. A request reaches `public/` only when every decoded segment is a plain name and the path passes the build's refusal rules against the owned paths, which are recomputed after every rebuild. Its canonical path must also stay inside `public/`. A public `.html` file gets the reload script. A public file never shadows a compiled module, a route, or the shell.
+- The node adapter host serves the copies from `dist/` through its existing static path.
+- `wizz init` writes `public/favicon.svg` (an amber bolt) and a `<link rel="icon" type="image/svg+xml" href="/favicon.svg">` in both shells. The sample template also writes `src/Error.wizz`, a styled 404 and 500 page inside `Layout`.
+- MCP: `project_overview` reports `publicFiles` (`{ directory, files, skipped, refused }` or `null`), and `dev_workflow` documents the convention. `language_contract` is unchanged.
+- Tests:
+  - `scripts/publicFiles.test.js`: listing, symlinks, refusals, owned paths, and request mapping.
+  - `build.test.js`: byte-identical binary and compact copies, every collision class, `public/server`, the JSON record, symlink escapes, shell-less builds, the overlap refusals, and adapter serving.
+  - `test/dev.test.js`: source serving with live edits, the HTML reload script, dotfiles and encoded traversal, no shadowing of modules, routes, or the shell, and escaping symlinks.
+
 ### Added — An author error page with real status codes (milestone 27, step 1; compiler 1.30.0 → 1.31.0)
 
 - An optional `src/Error.wizz`, beside `App.wizz`, is the project's error page. It receives `export let status` and `export let message` and is never routed: `src/pages/error.wizz` keeps `/error`. The match is exact and case-sensitive.
