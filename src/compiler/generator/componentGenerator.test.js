@@ -2134,6 +2134,19 @@ test('a root component destroys its child and never removes the gone placeholder
 });
 
 // Milestone 27 step 3: quietConsole (wizz build --compact).
+test('helperSource strips development markers or regions, with LF or CRLF line endings', () => {
+  const { helperSource } = require('./componentGenerator');
+  const lf = 'function h() {\n  const a = 1;\n  // wizz:dev-start\n  console.warn(a);\n  // wizz:dev-end\n  return a;\n}';
+  const crlf = lf.replace(/\n/g, '\r\n');
+  assert.equal(helperSource(null, false, lf), 'function h() {\n  const a = 1;\n  console.warn(a);\n  return a;\n}');
+  assert.equal(helperSource(null, true, lf), 'function h() {\n  const a = 1;\n  return a;\n}');
+  assert.equal(helperSource(null, false, crlf), 'function h() {\r\n  const a = 1;\r\n  console.warn(a);\r\n  return a;\r\n}');
+  assert.equal(helperSource(null, true, crlf), 'function h() {\r\n  const a = 1;\r\n  return a;\r\n}');
+  // An unbalanced marker never ships.
+  const unbalanced = 'function h() {\n  // wizz:dev-start\n  console.warn(1);\n}';
+  assert.throws(() => helperSource({ name: 'h' }, true, unbalanced), /unbalanced development markers in h/);
+});
+
 const countWarns = (source) => (source.match(/console\.warn\(/g) || []).length;
 
 test('a normal compile keeps both title warnings and carries no development markers', () => {

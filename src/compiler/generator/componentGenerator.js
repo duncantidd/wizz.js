@@ -155,10 +155,12 @@ function __wizzStripOwnedHeadSlice(owner) {
 // unmarked helper; a `quietConsole` compile (`wizz build --compact`) drops
 // each marked region whole, warning and the lookups that only feed it. A
 // marker the patterns do not consume is an internal error, never shipped.
-const DEV_MARKER_LINE = /^[ \t]*\/\/ wizz:dev-(?:start|end)\n/gm;
-const DEV_REGION = /^[ \t]*\/\/ wizz:dev-start\n[\s\S]*?^[ \t]*\/\/ wizz:dev-end\n/gm;
-function helperSource(helper, quiet) {
-  const source = helper.toString().replace(quiet ? DEV_REGION : DEV_MARKER_LINE, '');
+// toString() returns this file's bytes as read, so the patterns accept CRLF
+// too: a checkout or editor that rewrites line endings cannot break them.
+const DEV_MARKER_LINE = /^[ \t]*\/\/ wizz:dev-(?:start|end)\r?\n/gm;
+const DEV_REGION = /^[ \t]*\/\/ wizz:dev-start\r?\n[\s\S]*?^[ \t]*\/\/ wizz:dev-end\r?\n/gm;
+function helperSource(helper, quiet, source = helper.toString()) {
+  source = source.replace(quiet ? DEV_REGION : DEV_MARKER_LINE, '');
   if (source.includes('wizz:dev-')) {
     throw new Error(`Internal error: unbalanced development markers in ${helper.name}.`);
   }
@@ -987,4 +989,5 @@ function renderedImportNames(templateAST, name) {
   return (templateAST.children || []).some(scan);
 }
 
-module.exports = { generateComponent };
+// helperSource is exported for its own tests (marker handling, CRLF).
+module.exports = { generateComponent, helperSource };
