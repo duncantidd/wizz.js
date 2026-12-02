@@ -9,7 +9,8 @@ const {
   findPublicDirectory,
   listPublicFiles,
   publicPathRefusal,
-  requestPathToPublicPath
+  requestPathToPublicPath,
+  resolvePublicSource
 } = require('./publicFiles');
 
 function createTemporaryDirectory(t) {
@@ -105,8 +106,6 @@ test('refusals cover server/, the root build files, the reserved trees, and owne
   assert.equal(publicPathRefusal('pages/x.png'), 'pages/ is reserved for generated modules');
   assert.equal(publicPathRefusal('api/data.json'), 'api/ is reserved for server API routes');
   assert.equal(publicPathRefusal('_wizz/reload'), '_wizz/ is reserved for the development server');
-  // A root file sharing a reserved tree's name is only a file.
-  assert.equal(publicPathRefusal('runtime'), null);
   // Nested names that match root names are fine.
   assert.equal(publicPathRefusal('docs/index.html'), null);
   assert.equal(publicPathRefusal('favicon.svg'), null);
@@ -119,14 +118,77 @@ test('refusals cover server/, the root build files, the reserved trees, and owne
   assert.equal(publicPathRefusal('widgets/logo.png', owned), null);
 });
 
-test('owned paths list every module and map per component and every non-root route', () => {
+test('a file and a directory never share a path: refusals hold across kinds', () => {
+  // A root *file* named after a reserved tree would meet the directory the
+  // build makes (EISDIR), or, for api, answer GET /api as a static file.
+  assert.equal(publicPathRefusal('runtime'), 'runtime/ is reserved for generated modules');
+  assert.equal(publicPathRefusal('Pages'), 'pages/ is reserved for generated modules');
+  assert.equal(publicPathRefusal('components'), 'components/ is reserved for generated modules');
+  assert.equal(publicPathRefusal('api'), 'api/ is reserved for server API routes');
+  assert.equal(publicPathRefusal('_wizz'), '_wizz/ is reserved for the development server');
+  // A public *directory* named after a file the build writes (EEXIST/ENOTDIR).
+  for (const name of ['index.html/x.txt', 'App.css/a/b.png', 'WIZZ.CSS/x', 'package.json/x', 'server.mjs/x']) {
+    assert.equal(publicPathRefusal(name), 'it collides with a file the build writes', name);
+  }
+  assert.equal(publicPathRefusal('server.txt'), null, 'server.txt is an ordinary name');
+  assert.equal(publicPathRefusal('runtime.txt'), null);
+  assert.equal(publicPathRefusal('docs/api'), null);
+
+  const owned = collectBuildOwnedPaths(['App.wizz', 'widgets/Chart.wizz', 'widgets/deep/Gauge.wizz', 'pages/Docs.wizz'], ['/', '/docs']);
+  // Below an owned module file.
+  assert.equal(publicPathRefusal('App.js/x.txt', owned), 'it collides with a module or route the build owns');
+  assert.equal(publicPathRefusal('widgets/chart.js.map/x', owned), 'it collides with a module or route the build owns');
+  // A file where the build makes a directory.
+  assert.equal(publicPathRefusal('widgets', owned), 'it collides with a directory the build writes modules into');
+  assert.equal(publicPathRefusal('Widgets/Deep', owned), 'it collides with a directory the build writes modules into');
+  // Files inside those directories, and assets below a route path, are fine.
+  assert.equal(publicPathRefusal('widgets/deep/logo.png', owned), null);
+  assert.equal(publicPathRefusal('docs/logo.png', owned), null);
+  assert.equal(publicPathRefusal('docs', owned), 'it collides with a module or route the build owns');
+});
+
+test('resolvePublicSource returns the canonical file only inside public/ and off dot entries', (t) => {
+  const directory = createTemporaryDirectory(t);
+  const root = path.join(directory, 'public');
+  writeFile(path.join(root, 'ok.txt'), 'ok');
+  writeFile(path.join(root, 'images', 'a.png'), 'a');
+  writeFile(path.join(root, '.env'), 'SECRET=1');
+  writeFile(path.join(directory, 'secret.txt'), 'outside');
+  assert.equal(resolvePublicSource(root, 'ok.txt'), fs.realpathSync(path.join(root, 'ok.txt')));
+  assert.equal(resolvePublicSource(root, 'images'), null, 'a directory is not a file');
+  assert.equal(resolvePublicSource(root, 'missing.txt'), null);
+  assert.equal(resolvePublicSource(path.join(directory, 'nowhere'), 'ok.txt'), null);
+  if (!trySymlink(t, path.join(root, '.env'), path.join(root, 'leak.txt'), 'file')) return;
+  trySymlink(t, path.join(directory, 'secret.txt'), path.join(root, 'escape.txt'), 'file');
+  assert.equal(resolvePublicSource(root, 'leak.txt'), null);
+  assert.equal(resolvePublicSource(root, 'escape.txt'), null);
+});
+
+test('a symlink inside public/ that resolves to a dot entry is skipped with a reason', (t) => {
+  const root = path.join(createTemporaryDirectory(t), 'public');
+  writeFile(path.join(root, '.env'), 'SECRET=1');
+  writeFile(path.join(root, '.well-known', 'security.txt'), 'Contact: x');
+  writeFile(path.join(root, 'ok.txt'), 'ok');
+  if (!trySymlink(t, path.join(root, '.env'), path.join(root, 'leak.txt'), 'file')) return;
+  trySymlink(t, path.join(root, '.well-known'), path.join(root, 'known'), 'dir');
+
+  const { files, skipped } = listPublicFiles(root);
+  assert.deepEqual(files.map((file) => file.relativePath), ['ok.txt']);
+  assert.deepEqual(skipped, [
+    { relativePath: 'known', reason: 'it resolves to a dotfile or dot-directory' },
+    { relativePath: 'leak.txt', reason: 'it resolves to a dotfile or dot-directory' }
+  ]);
+});
+
+test('owned paths list every module and map, their directories, and every non-root route', () => {
   const owned = collectBuildOwnedPaths(['App.wizz', 'pages/Docs/Index.wizz'], ['/', '/docs']);
-  assert.deepEqual([...owned].sort(), [
+  assert.deepEqual([...owned.files].sort(), [
     'app.hydrate.js', 'app.hydrate.js.map', 'app.js', 'app.js.map', 'app.server.js', 'app.server.js.map',
-    'docs',
     'pages/docs/index.hydrate.js', 'pages/docs/index.hydrate.js.map', 'pages/docs/index.js',
     'pages/docs/index.js.map', 'pages/docs/index.server.js', 'pages/docs/index.server.js.map'
   ]);
+  assert.deepEqual([...owned.directories].sort(), ['pages', 'pages/docs']);
+  assert.deepEqual([...owned.routes], ['docs']);
 });
 
 test('request paths map to public paths only when every segment is a plain name', () => {

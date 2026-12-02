@@ -27,9 +27,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The node adapter host serves the copies from `dist/` through its existing static path.
 - `wizz init` writes `public/favicon.svg` (an amber bolt) and a `<link rel="icon" type="image/svg+xml" href="/favicon.svg">` in both shells. The sample template also writes `src/Error.wizz`, a styled 404 and 500 page inside `Layout`.
 - MCP: `project_overview` reports `publicFiles` (`{ directory, files, skipped, refused }` or `null`), and `dev_workflow` documents the convention. `language_contract` is unchanged.
+- Review fixes, before merge:
+  - Refusals now hold across file and directory kinds, because a file and a directory cannot share a path. A root *file* named after a reserved tree (`public/runtime`, `public/api`), a public file where the build writes modules into a directory (`public/widgets` beside `src/widgets/Chart.wizz`), and a public *directory* below a build-written file (`public/index.html/x`, `public/App.js/x`) are counted refusals. Before, they threw `EISDIR`, `ENOTDIR`, or `EEXIST` out of `buildProject`, crashing `--json` and dev rebuilds. A file `public/api` also copied to `dist/api` and shadowed `GET /api`. `collectBuildOwnedPaths` now returns `{ files, directories, routes }`: an owned file refuses every path at or below it, an owned directory refuses a file of its path, and a route refuses its exact path only.
+  - A symlink inside `public/` that resolves to a dot entry (`public/leak.txt -> .env`) is skipped with a note, and the dev server refuses it through the new shared `resolvePublicSource()`. Before, it shipped `.env` as `dist/leak.txt`. The dev server types a public symlink by the requested name, the name the build copies it under.
+  - `project_overview` no longer says refused public files are copied: the summary reads `N files; K refused, so the build fails and copies none: …`.
 - Tests:
   - `scripts/publicFiles.test.js`: listing, symlinks, refusals, owned paths, and request mapping.
-  - `build.test.js`: byte-identical binary and compact copies, every collision class, `public/server`, the JSON record, symlink escapes, shell-less builds, the overlap refusals, and adapter serving.
+  - `build.test.js`: byte-identical binary and compact copies, every collision class, `public/server`, the JSON record, symlink escapes, shell-less builds, the overlap refusals, adapter serving, and every file-vs-directory collision as a counted failure on a first and a second build, in prose and `--json` mode.
   - `test/dev.test.js`: source serving with live edits, the HTML reload script, dotfiles and encoded traversal, no shadowing of modules, routes, or the shell, and escaping symlinks.
 
 ### Added — An author error page with real status codes (milestone 27, step 1; compiler 1.30.0 → 1.31.0)

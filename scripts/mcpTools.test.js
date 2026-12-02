@@ -155,7 +155,7 @@ test('project_overview reports a missing public/ and skipped public entries', as
     // Dotfiles are invisible; a refused file is listed with its reason.
     assert.deepEqual(structured.publicFiles.files, ['index.html', 'robots.txt']);
     assert.deepEqual(structured.publicFiles.refused, [{ file: 'index.html', reason: 'it collides with a file the build writes' }]);
-    assert.match(text, /Public files: public\/ \(2 files, copied to the dist root as is; 1 refused: index\.html\)/);
+    assert.match(text, /Public files: public\/ \(2 files; 1 refused, so the build fails and copies none: index\.html\)/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

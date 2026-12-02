@@ -153,12 +153,12 @@ Put files that should be served as they are (a favicon, `robots.txt`, images, fo
 
 Some paths are refused, and a refusal fails the build, naming the public file and the output path it would overwrite, with no public file copied:
 
-- `index.html`, `App.css`, `wizz.css`, `package.json`, and `server.mjs` at the root, which the build writes;
-- anything under `runtime/`, `components/`, `pages/`, `api/`, or `_wizz/`;
-- anything under `server/`, because `/server/**` is never served;
-- a path a compiled module or source map uses (`App.js`, `widgets/Chart.hydrate.js`), or a page route (`public/home` against `/home`).
+- `index.html`, `App.css`, `wizz.css`, `package.json`, and `server.mjs` at the root, which the build writes, and anything below those names (`public/index.html/x`);
+- `runtime`, `components`, `pages`, `api`, and `_wizz`, as a file or anything below them;
+- `server`, as a file or anything below it, because `/server/**` is never served;
+- a path a compiled module or source map uses (`App.js`, `widgets/Chart.hydrate.js`) or anything below it, a file where the build writes modules into a directory (`public/widgets` beside `src/widgets/Chart.wizz`), and a page route (`public/home` against `/home`). Files inside such a directory, and below a route path (`public/docs/logo.png` beside `/docs`), are fine.
 
-The comparison ignores case. An output directory that is, contains, or sits inside `public/` is refused too. Dotfiles and dot-directories (`.env`, `.DS_Store`, `.well-known/`) are never copied or served, and a symlink that resolves outside `public/` is skipped with a note. A project without an `index.html` shell copies no public files.
+The comparison ignores case. An output directory that is, contains, or sits inside `public/` is refused too. Dotfiles and dot-directories (`.env`, `.DS_Store`, `.well-known/`) are never copied or served, and a symlink that resolves outside `public/`, or to a dot entry inside it, is skipped with a note. A project without an `index.html` shell copies no public files.
 
 ### Deploying with the node adapter
 

@@ -21,6 +21,14 @@
 //   reload channel). `server/` is refused with its own reason: `/server/**`
 //   is never served. Names compare case-insensitively, because the output
 //   lands on filesystems that may fold case.
+// - A file and a directory cannot share a path, so the rules hold across
+//   kinds: a root file named after a reserved tree (`public/runtime`), a
+//   public file where the build makes a directory (`public/widgets` beside
+//   `src/widgets/Chart.wizz`), and a public directory where the build writes
+//   a file (`public/index.html/x`, `public/App.js/x`) are all refused, so
+//   the copy can never fail half-way with EISDIR, ENOTDIR, or EEXIST.
+// - A symlink inside `public/` that resolves to a dot entry
+//   (`public/leak.txt -> .env`) is skipped like the dot entry itself.
 //
 // Zero dependencies: Node builtins only.
 
@@ -48,6 +56,13 @@ function findPublicDirectory(shellPath) {
 
 function isWithin(candidate, root) {
   return candidate === root || candidate.startsWith(root + path.sep);
+}
+
+// True when a canonical path inside the canonical root passes through a dot
+// entry, so a symlink cannot launder `.env` into a plain name.
+function hasDotSegment(realPath, root) {
+  const relative = path.relative(root, realPath);
+  return relative !== '' && relative.split(path.sep).some((segment) => segment.startsWith('.'));
 }
 
 /**
@@ -96,6 +111,10 @@ function listPublicFiles(publicDirectory) {
         skipped.push({ relativePath, reason: 'it resolves outside public/' });
         continue;
       }
+      if (hasDotSegment(realPath, root)) {
+        skipped.push({ relativePath, reason: 'it resolves to a dotfile or dot-directory' });
+        continue;
+      }
       if (stats.isDirectory()) visit(entryPath, relativeSegments);
       else if (stats.isFile()) files.push({ sourcePath: realPath, relativePath });
       // Sockets, FIFOs, and devices are not static files: skipped silently.
@@ -105,44 +124,92 @@ function listPublicFiles(publicDirectory) {
   return { files, skipped };
 }
 
+const NO_OWNED_PATHS = Object.freeze({
+  files: Object.freeze(new Set()),
+  directories: Object.freeze(new Set()),
+  routes: Object.freeze(new Set())
+});
+
 /**
- * The reserved paths a build derives from its own inputs: every module and
- * map compiled from a `.wizz` file and every page route, as lowercased
- * output-relative paths without a leading slash.
+ * The reserved paths a build derives from its own inputs, as lowercased
+ * output-relative paths without a leading slash:
+ * - `files`: every module and map compiled from a `.wizz` file;
+ * - `directories`: every directory those files are written into;
+ * - `routes`: every page route path except `/`.
  */
 function collectBuildOwnedPaths(inputRelativeWizzPaths, routePaths) {
-  const owned = new Set();
+  const files = new Set();
+  const directories = new Set();
+  const routes = new Set();
   for (const relativePath of inputRelativeWizzPaths) {
     const base = relativePath.replace(/\.wizz$/, '').toLowerCase();
-    for (const suffix of MODULE_OUTPUT_SUFFIXES) owned.add(base + suffix);
+    for (const suffix of MODULE_OUTPUT_SUFFIXES) files.add(base + suffix);
+    const segments = base.split('/');
+    for (let index = 1; index < segments.length; index++) {
+      directories.add(segments.slice(0, index).join('/'));
+    }
   }
   for (const routePath of routePaths) {
-    if (routePath && routePath !== '/') owned.add(routePath.slice(1).toLowerCase());
+    if (routePath && routePath !== '/') routes.add(routePath.slice(1).toLowerCase());
   }
-  return owned;
+  return { files, directories, routes };
 }
 
 /**
  * Why a public file at `relativePath` may not be copied or served, or null
- * when it may. `buildOwned` is the set from collectBuildOwnedPaths (or an
- * empty set for the static rules alone).
+ * when it may. `buildOwned` is the object from collectBuildOwnedPaths (or
+ * none, for the static rules alone).
+ *
+ * A file and a directory cannot share a path, so every rule covers both
+ * kinds: the root names are checked on the first segment whatever follows
+ * it, an owned file refuses every public path at or below it, and an owned
+ * directory refuses a public file of the same path. A route refuses only
+ * its exact path: the adapter serves a static *file* before routes, but a
+ * directory falls through, so `public/docs/logo.png` beside `/docs` is fine.
  */
-function publicPathRefusal(relativePath, buildOwned = new Set()) {
+function publicPathRefusal(relativePath, buildOwned = NO_OWNED_PATHS) {
   const lowered = relativePath.toLowerCase();
   const segments = lowered.split('/');
-  if (segments[0] === 'server') {
+  const first = segments[0];
+  if (first === 'server') {
     return '/server/** is never served, so public/server/ is refused';
   }
-  if (segments.length === 1 && RESERVED_ROOT_FILES.has(lowered)) {
+  if (RESERVED_ROOT_FILES.has(first)) {
     return 'it collides with a file the build writes';
   }
-  if (segments.length > 1 && RESERVED_TREES.has(segments[0])) {
-    return `${segments[0]}/ is reserved for ${segments[0] === 'api' ? 'server API routes' : segments[0] === '_wizz' ? 'the development server' : 'generated modules'}`;
+  if (RESERVED_TREES.has(first)) {
+    return `${first}/ is reserved for ${first === 'api' ? 'server API routes' : first === '_wizz' ? 'the development server' : 'generated modules'}`;
   }
-  if (buildOwned.has(lowered)) {
+  for (let index = 1; index <= segments.length; index++) {
+    if (buildOwned.files.has(segments.slice(0, index).join('/'))) {
+      return 'it collides with a module or route the build owns';
+    }
+  }
+  if (buildOwned.routes.has(lowered)) {
     return 'it collides with a module or route the build owns';
   }
+  if (buildOwned.directories.has(lowered)) {
+    return 'it collides with a directory the build writes modules into';
+  }
   return null;
+}
+
+/**
+ * The canonical path of the public file a request may read, or null. The
+ * same containment the listing applies, per request: the canonical path
+ * must be a regular file inside the canonical `public/` and pass through
+ * no dot entry, so neither an escaping symlink nor one pointing at `.env`
+ * is ever served.
+ */
+function resolvePublicSource(publicDirectory, relativePath) {
+  try {
+    const root = fs.realpathSync(publicDirectory);
+    const realPath = fs.realpathSync(path.join(publicDirectory, ...relativePath.split('/')));
+    if (!isWithin(realPath, root) || realPath === root || hasDotSegment(realPath, root)) return null;
+    return fs.statSync(realPath).isFile() ? realPath : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -168,5 +235,6 @@ module.exports = {
   findPublicDirectory,
   listPublicFiles,
   publicPathRefusal,
-  requestPathToPublicPath
+  requestPathToPublicPath,
+  resolvePublicSource
 };

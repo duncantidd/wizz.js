@@ -2549,3 +2549,64 @@ test('an output or input directory overlapping public/ fails the build instead o
   assert.equal(buildProject(sibling.inputDirectory, siblingOutput, createLogger()).failedCount, 0);
   assert.equal(fs.readFileSync(path.join(siblingOutput, 'favicon.svg'), 'utf8'), '<svg/>');
 });
+
+test('file-vs-directory collisions are counted refusals, never a filesystem throw', (t) => {
+  // Each would otherwise reach copyPublicFiles and throw EISDIR, ENOTDIR, or
+  // EEXIST out of buildProject, or (public/api) shadow GET /api as a file.
+  const cases = [
+    ['runtime', 'runtime/ is reserved for generated modules'],
+    ['pages', 'pages/ is reserved for generated modules'],
+    ['components', 'components/ is reserved for generated modules'],
+    ['api', 'api/ is reserved for server API routes'],
+    ['widgets', 'it collides with a directory the build writes modules into'],
+    ['index.html/x.txt', 'it collides with a file the build writes'],
+    ['App.js/x.txt', 'it collides with a module or route the build owns'],
+    ['widgets/Chart.js/x.txt', 'it collides with a module or route the build owns']
+  ];
+  for (const json of [false, true]) {
+    for (const [name, reason] of cases) {
+      const { projectDirectory, inputDirectory, outputDirectory } = createPublicProject(
+        t,
+        { [name]: 'public copy', 'favicon.svg': '<svg/>' },
+        {
+          'widgets/Chart.wizz': '<div>Chart</div>',
+          'pages/Home.wizz': '<main>Home</main>',
+          'server/api/index.js': 'export default function () { return { ok: true }; }\n'
+        }
+      );
+      const logger = createLogger();
+      const message = `Public file ${path.join(projectDirectory, 'public', ...name.split('/'))} collides with ${path.join(outputDirectory, ...name.split('/'))}: ${reason}.`;
+      // Run twice: the second build meets the directories the first one made.
+      for (let run = 0; run < 2; run++) {
+        const result = buildProject(inputDirectory, outputDirectory, logger, { json });
+        if (json) {
+          assert.equal(result.ok, false, name);
+          assert.deepEqual(result.diagnostics.map((record) => record.message), [message], name);
+        } else {
+          assert.equal(result.failedCount, 1, name);
+        }
+      }
+      if (!json) assert.deepEqual(logger.errors, [message, message], name);
+      assert.equal(fs.existsSync(path.join(outputDirectory, 'favicon.svg')), false, name);
+      const outputPath = path.join(outputDirectory, ...name.split('/'));
+      if (fs.existsSync(outputPath) && fs.statSync(outputPath).isFile()) {
+        assert.notEqual(fs.readFileSync(outputPath, 'utf8'), 'public copy', name);
+      }
+    }
+  }
+});
+
+test('a public symlink to a dotfile inside public/ is skipped with a note', (t) => {
+  const { projectDirectory, inputDirectory, outputDirectory } = createPublicProject(t, { '.env': 'SECRET=1', 'ok.txt': 'ok' });
+  try {
+    fs.symlinkSync(path.join(projectDirectory, 'public', '.env'), path.join(projectDirectory, 'public', 'leak.txt'));
+  } catch (error) {
+    t.skip(`symlinks unavailable: ${error.code}`);
+    return;
+  }
+  const logger = createLogger();
+  assert.equal(buildProject(inputDirectory, outputDirectory, logger).failedCount, 0);
+  assert.ok(logger.messages.includes('Note: skipped public/leak.txt: it resolves to a dotfile or dot-directory.'));
+  assert.equal(fs.existsSync(path.join(outputDirectory, 'leak.txt')), false);
+  assert.equal(fs.readFileSync(path.join(outputDirectory, 'ok.txt'), 'utf8'), 'ok');
+});

@@ -1917,3 +1917,26 @@ test('without a public directory static serving is unchanged', async (t) => {
   const url = await startProject(t, projectDirectory);
   assert.equal((await fetch(`${url}/favicon.svg`)).status, 404);
 });
+
+test('a public file named api never shadows GET /api, and a dotfile symlink is not served', async (t) => {
+  const projectDirectory = createPublicDevProject(t, { 'api': 'public shadow', '.env': 'SECRET=1', 'ok.txt': 'ok' }, {
+    'server/api/index.js': 'export default function () { return { ok: true }; }\n'
+  });
+  let linked = true;
+  try {
+    fs.symlinkSync(path.join(projectDirectory, 'public', '.env'), path.join(projectDirectory, 'public', 'leak.txt'));
+  } catch {
+    linked = false;
+  }
+  const logger = createLogger();
+  const url = await startProject(t, projectDirectory, logger);
+  assert.ok(logger.errors.some((message) => /Public file .*api collides .*api\/ is reserved for server API routes/.test(message)));
+
+  const api = await fetch(`${url}/api`);
+  assert.equal(api.status, 200);
+  assert.deepEqual(await api.json(), { ok: true });
+  if (linked) {
+    const leak = await fetch(`${url}/leak.txt`);
+    assert.doesNotMatch(await leak.text(), /SECRET/);
+  }
+});

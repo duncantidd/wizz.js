@@ -436,7 +436,10 @@ async function projectOverviewHandler(args, { root }) {
     `API routes: ${apiRoutes.map((route) => route.routePath).join(', ') || 'none'}`,
     `Error page: ${errorPage ? `${input.relativePosix}/${errorPage} (404 and 500 responses)` : 'none (unknown paths get the shell with 200)'}`,
     `Public files: ${publicFiles
-      ? `${publicFiles.directory}/ (${publicFiles.files.length} file${publicFiles.files.length === 1 ? '' : 's'}, copied to the dist root as is${publicFiles.refused.length > 0 ? `; ${publicFiles.refused.length} refused: ${publicFiles.refused.map((entry) => entry.file).join(', ')}` : ''})`
+      ? `${publicFiles.directory}/ (${publicFiles.files.length} file${publicFiles.files.length === 1 ? '' : 's'}${publicFiles.refused.length > 0
+        // Any refusal fails the build and copies no public file at all.
+        ? `; ${publicFiles.refused.length} refused, so the build fails and copies none: ${publicFiles.refused.map((entry) => entry.file).join(', ')}`
+        : ', copied to the dist root as is'})`
       : 'none (add a public/ directory beside index.html)'}`,
     `Document shell (index.html): ${overview.documentShell ? 'present' : 'missing'}`,
     `dist/ build output: ${overview.distPresent ? 'present' : 'absent'}`,
@@ -889,10 +892,11 @@ Static files: a public/ directory beside index.html is copied into the dist
 root byte for byte (also under --compact), so public/favicon.svg is served
 at /favicon.svg. wizz dev serves it from source, so edits show on the next
 request. Dotfiles and dot-directories are never copied or served, and a
-symlink leaving public/ is skipped with a note. A public file whose path the
-build writes or reserves (index.html, App.css, wizz.css, package.json,
-server.mjs, runtime/, components/, pages/, api/, _wizz/, server/, a compiled
-module or map, or a page route) fails the build, naming both paths, and no
+symlink leaving public/ or pointing at a dot entry is skipped with a note. A
+public path the build writes or reserves, as a file or a directory
+(index.html, App.css, wizz.css, package.json, server.mjs, runtime, components,
+pages, api, _wizz, server, a compiled module or map, a directory modules are
+written into, or a page route), fails the build, naming both paths, and no
 public file is copied. Deleting a public file does not remove its old copy
 from dist/; clean dist/ to drop it.
 
