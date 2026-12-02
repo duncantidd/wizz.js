@@ -286,6 +286,21 @@ function installGlobals(dom) {
 }
 
 // Everything observable about one build, in a comparable shape.
+// Milestone 27 step 3: a compact build drops the `data-wizz-loc` source
+// locations (only the development warnings read them, and they carry the
+// build machine's absolute paths). Everything else must stay identical, so
+// the readable side is compared with its locations removed, after checking
+// that it had some and the compact side has none.
+const LOCATION_ATTRIBUTE = / data-wizz-loc="[^"]*"/g;
+function withoutLocations(value) {
+  if (typeof value === 'string') return value.replace(LOCATION_ATTRIBUTE, '');
+  if (Array.isArray(value)) return value.map(withoutLocations);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, withoutLocations(entry)]));
+  }
+  return value;
+}
+
 async function observeBuild(distDirectory, routes) {
   const bust = `?observe=${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const importDist = (relative) => import(pathToFileURL(path.join(distDirectory, relative)).href + bust);
@@ -467,7 +482,9 @@ test('compacted pages render the same SSR markup, state, client DOM, and hydrati
     Object.values(before).some((record) => new Set(record.mount.steps).size > 2),
     'at least one interaction changed the DOM'
   );
-  assert.deepEqual(after, before);
+  assert.match(JSON.stringify(before), /data-wizz-loc/, 'the readable build carries head locations');
+  assert.doesNotMatch(JSON.stringify(after), /data-wizz-loc/, 'the compact build carries none');
+  assert.deepEqual(after, withoutLocations(before));
 });
 
 function reserveFreePort() {
@@ -526,7 +543,8 @@ test('the compacted node adapter host serves identical routes and API responses'
     const [aText, bText] = await Promise.all([a.text(), b.text()]);
     assert.equal(renderedRegion(bText), renderedRegion(aText));
     const headOf = (html) => /<!--wizz:head-start-->[\s\S]*<!--wizz:head-end-->/.exec(html)?.[0] ?? null;
-    assert.equal(headOf(bText), headOf(aText));
+    assert.match(headOf(aText), /data-wizz-loc="[^"]*\.wizz:\d+:\d+"/);
+    assert.equal(headOf(bText), withoutLocations(headOf(aText)));
   }
 
   for (const request of [

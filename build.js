@@ -237,6 +237,9 @@ function compileWizzFile(inputPath, outputPath, options = {}) {
   const result = compile(rawWizzCode, {
     filePath: options.filePath || inputPath,
     extractedStyles: options.extractedStyles === true,
+    // Milestone 27 step 3: a compact (production) build ships no [wizz]
+    // development warnings and no source locations in head nodes.
+    quietConsole: options.compact === true,
     ...(collect ? { diagnostics: 'collect' } : {})
   });
 
@@ -308,6 +311,7 @@ function computeServerEligibility(inputFiles, compiledByInputPath, failureReason
     try {
       const { rawWizzCode, payload } = compiledByInputPath.get(inputPath);
       const extractedStyles = options.extractedStyles === true;
+      const quietConsole = options.quietConsole === true;
       const componentServerRenderable = {};
       const componentIneligibilityReasons = {};
 
@@ -326,13 +330,14 @@ function computeServerEligibility(inputFiles, compiledByInputPath, failureReason
       const serverResult = compileServer(rawWizzCode, {
         filePath: inputPath,
         extractedStyles,
+        quietConsole,
         ...gateOptions,
         // Decorates child import specifiers so a development server's module
         // cache re-evaluates the child graph after a rebuild; empty for
         // production builds.
         moduleQuery: options.moduleQuery
       });
-      const hydratableResult = compile(rawWizzCode, { filePath: inputPath, hydratable: true, extractedStyles, ...gateOptions });
+      const hydratableResult = compile(rawWizzCode, { filePath: inputPath, hydratable: true, extractedStyles, quietConsole, ...gateOptions });
 
       serverBuildsByInputPath.set(inputPath, { serverResult, hydratableResult });
       const result = { eligible: true, reason: null };
@@ -1451,7 +1456,7 @@ function buildProject(inputDirectory, outputDirectory, logger = console, options
       failureReasonsByInputPath,
       // Threaded through so the development server can decorate child import
       // specifiers per rebuild; production builds leave it empty.
-      { moduleQuery: options.moduleQuery, extractedStyles }
+      { moduleQuery: options.moduleQuery, extractedStyles, quietConsole: compact }
     );
 
     // Pass 3 — server artifacts for eligible files (pages AND components: a

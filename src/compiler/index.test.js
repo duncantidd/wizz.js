@@ -491,3 +491,18 @@ test('compile() reports in-place array changes with no update as WIZZ-G027 warni
   assert.match(fixed.source, /items\.push\(x\); items = items; __wizzQueueUpdate\(\{ items: true \}\);/);
   assert.doesNotMatch(result.source, /items\.push\(x\); __wizzQueueUpdate/);
 });
+
+test('compile and compileServer forward quietConsole', () => {
+  const source = '<wizz:head><title>T</title></wizz:head><main><p>a</p></main><wizz:style>p { color: red; }</wizz:style>';
+  const filePath = '/home/builder/project/src/App.wizz';
+  const loud = compile(source, { filePath, hydratable: true }).source;
+  const quiet = compile(source, { filePath, hydratable: true, quietConsole: true }).source;
+  assert.match(loud, /console\.warn/);
+  assert.doesNotMatch(quiet, /console\.|data-wizz-loc|\/home\/builder/);
+  const loudServer = compileServer(source, { filePath }).source;
+  const quietServer = compileServer(source, { filePath, quietConsole: true }).source;
+  assert.match(loudServer, /data-wizz-loc/);
+  assert.doesNotMatch(quietServer, /data-wizz-loc|\/home\/builder/);
+  // Only exactly true opts in.
+  assert.match(compile(source, { filePath, quietConsole: 'yes' }).source, /console\.warn/);
+});

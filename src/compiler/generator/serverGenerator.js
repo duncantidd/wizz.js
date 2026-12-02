@@ -515,7 +515,10 @@ function generateServerComponent(astPayload, options = {}) {
     // Ownership first: the hydration walk partitions the delivered run by
     // this attribute, and titles also carry their source location for
     // conflict warnings. Both are escaped like any other dynamic attribute.
-    builder.add(`__wizzHeadParts.push(${JSON.stringify(`<${node.name} data-wizz-head-id="`)} + __wizzEscapeAttribute(__wizzHeadOwner) + ${JSON.stringify(`" data-wizz-loc="${__wizzEscapeAttribute(locValue)}"`)});`);
+    // Under quietConsole there is no warning to read the location, so the
+    // delivered markup carries none (no build paths in production HTML).
+    const locAttribute = options.quietConsole === true ? '' : ` data-wizz-loc="${__wizzEscapeAttribute(locValue)}"`;
+    builder.add(`__wizzHeadParts.push(${JSON.stringify(`<${node.name} data-wizz-head-id="`)} + __wizzEscapeAttribute(__wizzHeadOwner) + ${JSON.stringify(`"${locAttribute}`)});`);
 
     for (const attribute of node.attributes || []) {
       // Event directives are client-only; head nodes never receive handlers.
@@ -569,7 +572,8 @@ function generateServerComponent(astPayload, options = {}) {
     const cssLiteral = scopeCss(style.css, style.scope).replace(/</g, '\\3c ');
     builder.add(`if (__wizzStyleScopes.indexOf(${JSON.stringify(style.scope)}) === -1) {`).indent();
     builder.add(`__wizzStyleScopes.push(${JSON.stringify(style.scope)});`);
-    builder.add(`__wizzHeadParts.push(${JSON.stringify(`<style data-wizz-style="${scopeLiteral}" data-wizz-loc="${__wizzEscapeAttribute(locValue)}">${cssLiteral}</style>`)});`);
+    const locAttribute = options.quietConsole === true ? '' : ` data-wizz-loc="${__wizzEscapeAttribute(locValue)}"`;
+    builder.add(`__wizzHeadParts.push(${JSON.stringify(`<style data-wizz-style="${scopeLiteral}"${locAttribute}>${cssLiteral}</style>`)});`);
     builder.dedent().add('}');
   }
 

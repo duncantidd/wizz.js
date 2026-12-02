@@ -299,7 +299,7 @@ test('language_contract documents the version triple, language surface, and diag
   const { text } = await registry.call('language_contract', {});
   // The literal triple is pinned deliberately: a version bump fails this
   // test until the contract text has been reviewed against the compiler.
-  assert.match(text, /compiler 1\.31\.0, syntax 1\.10\.0, output 1\.17\.0/);
+  assert.match(text, /compiler 1\.31\.0, syntax 1\.10\.0, output 1\.18\.0/);
   // Reviewed for 1.23.0 / output 1.13.0 (issues #69 and #73): the expression grammar, bindings, and G026 warnings.
   // Reviewed for 1.24.0: a CLI-only release (milestone 24, wizz init --sample/--bare); syntax and output are unchanged, so the contract text stands as is.
   // Reviewed for 1.25.0: --compact (milestone 23) and a script-lexer line-terminator fix; no component syntax or generated output change, so the contract text stands as is.
@@ -316,6 +316,7 @@ test('language_contract documents the version triple, language surface, and diag
   // Reviewed for 1.29.1: a CLI-only patch (.xml static content type); syntax and output are unchanged, so the contract text stands as is.
   // Reviewed for 1.30.0 (milestone 25 step 4): a component tag may be the template root.
   // Reviewed for 1.31.0 (milestone 27 step 1): src/Error.wizz is a project file convention, not component syntax, so it is documented in dev_workflow and project_overview and the contract text stands as is.
+  // Reviewed for output 1.18.0 (milestone 27 step 3): quietConsole is a build option of wizz build --compact, not component syntax, so the contract text stands as is.
   // Reviewed for 1.31.0 (milestone 27 step 2, same release as step 1): public/ is a project directory copied into dist as is, documented in dev_workflow and project_overview; the contract text stands as is.
   assert.match(text, /exactly one root: a native element or a component tag/);
   assert.match(text, /or as the template root\n  \(<Layout title="Home">\.\.\.<\/Layout>\)/);

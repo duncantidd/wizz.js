@@ -988,3 +988,67 @@ test('router route lookups ignore Object.prototype members', async (t) => {
   await router.navigate('__proto__');
   assert.deepEqual(log.at(-1), ['mount', { status: 404, message: 'Page not found' }]);
 });
+
+// Milestone 27 step 3: render() never rejects, so neither main.js's initial
+// render nor a popstate render can log an uncaught rejection.
+test('a component destroy that throws is reported, cleared, and the next view still mounts', async (t) => {
+  const { createRouter } = await loadRouterForTest(t);
+  const target = createSplicingTarget();
+  const reported = [];
+  const window = createWindow('/a');
+  const router = createRouter({
+    routes: {
+      '/a': async () => ({ default(mountTarget) {
+        mountTarget.appendChild({ name: 'a' });
+        return { destroy() { throw new Error('onDestroy threw'); } };
+      } }),
+      '/b': async () => ({ default(mountTarget) {
+        const node = { name: 'b' };
+        mountTarget.appendChild(node);
+        return { destroy() { mountTarget.removeChild(node); } };
+      } })
+    },
+    onError: (error) => reported.push(error.message),
+    target,
+    window,
+    document: createDocument(target)
+  });
+
+  await router.render();
+  assert.deepEqual(target.childNodes.map((node) => node.name), ['a']);
+  // Through navigate (awaited) and popstate (not awaited) alike.
+  await router.navigate('/b');
+  assert.deepEqual(reported, ['onDestroy threw']);
+  assert.deepEqual(target.childNodes.map((node) => node.name), ['b'], 'the half-destroyed view was cleared');
+  router.destroy();
+  assert.deepEqual(target.childNodes, []);
+});
+
+test('render() resolves even when a failure escapes the handled paths', async (t) => {
+  const { createRouter } = await loadRouterForTest(t);
+  const target = createSplicingTarget();
+  const reported = [];
+  const routerWindow = createWindow('/');
+  const document = createDocument(target);
+  // A document whose state lookup throws: outside every handled path.
+  document.querySelector = () => { throw new Error('querySelector threw'); };
+  const router = createRouter({
+    routes: { '/': async () => ({ default: () => ({ destroy() {} }) }) },
+    onError: (error) => reported.push(error.message),
+    target,
+    window: routerWindow,
+    document
+  });
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  await router.render();
+  assert.deepEqual(reported, ['querySelector threw']);
+  // A popstate render is fired and forgotten: it must not reject either.
+  routerWindow.dispatchPopState('/');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(unhandled, []);
+  router.destroy();
+});
