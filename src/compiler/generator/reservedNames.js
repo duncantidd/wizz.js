@@ -34,6 +34,9 @@ function assertAllowed(name, reserved, kind) {
 function topLevelNames(rawScript) {
   const tokens = tokenizeScript(rawScript || '').filter((token) => token.type !== 'comment');
   const names = [];
+  // Shared by every declaration's scan so semicolon-free scripts stay linear
+  // (issue #103).
+  const declaredNamesMemo = new Map();
   let depth = 0;
   tokens.forEach((token, index) => {
     if (token.type === 'punctuator') {
@@ -43,7 +46,7 @@ function topLevelNames(rawScript) {
     }
     if (depth !== 0 || token.type !== 'identifier' || tokens[index - 1]?.value === '.') return;
     if (['let', 'const', 'var'].includes(token.value)) {
-      names.push(...collectDeclaredNames(tokens, index).names);
+      names.push(...collectDeclaredNames(tokens, index, declaredNamesMemo).names);
     } else if (['function', 'class'].includes(token.value) && tokens[index + 1]?.type === 'identifier') {
       names.push(tokens[index + 1].value);
     }

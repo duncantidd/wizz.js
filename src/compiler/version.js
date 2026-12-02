@@ -353,13 +353,30 @@
 // generated variant. The compiler stays on 1.31.0 because milestone 27 ships
 // as one release.
 //
+// compiler 1.31.1 / syntax 1.10.1 / output 1.18.0: two parser fixes in one
+// patch release.
+//   - Issue #103: compile time is linear in script size. The state scan
+//     (its lexical walk, initializer-end walks, and declaration regex), the
+//     assignment interceptor's splice and declared-name scans, the reserved
+//     name check, and the persist-initializer splice each did up to a full
+//     pass over the script per match. Declarations, diagnostics, and
+//     generated code are unchanged.
+//   - Issue #128: only real `.wizz` import statements are lifted. An
+//     import-shaped line inside a string, template literal, or comment
+//     stays in the script instead of becoming a real import in the module.
+//     A name imported twice is the new WIZZ-P068, located at the second
+//     import. Such a module declared the name twice and never loaded.
+// Syntax patch: the catalog grows additively, and the rejected form never
+// worked (the 1.22.1 precedent). Output is unchanged: no generator template
+// changes, and modules differ only in the version banner.
+//
 // Bump rules: a breaking change to a contract bumps its major version and the
 // compiler's major version. Additive capabilities bump the affected minor
 // version. Fixes bump patch versions. The contract test in version.test.js
 // pins the current values so a bump can only happen deliberately.
 const VERSIONS = Object.freeze({
-  compiler: '1.31.0',
-  syntax: '1.10.0',
+  compiler: '1.31.1',
+  syntax: '1.10.1',
   output: '1.18.0'
 });
 

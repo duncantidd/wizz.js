@@ -808,7 +808,8 @@ Components:
   this component's root. Each row owns its own
   instance: destroyed with its item, kept (with its state) when a keyed item
   moves. Attributes pass as props; event directives are not allowed on
-  component tags.
+  component tags. Import-shaped lines inside strings, template literals,
+  and comments are not imports, and importing one name twice is WIZZ-P068.
 - Default slot: content between <Card> and </Card> renders where Card's
   template places <wizz:slot />, compiled in the parent's scope (parent
   state, handlers, and updates). <wizz:slot>fallback</wizz:slot> renders

@@ -33,20 +33,31 @@ function rewritePersistInitializers(rawScript, declarations, buildReplacement) {
     }));
   if (rewrites.length === 0) return rawScript;
 
-  // Splice from the back so earlier offsets stay valid while later ones
-  // are rewritten.
-  rewrites.sort((left, right) => right.start - left.start);
-  let output = rawScript;
-  for (const rewrite of rewrites) {
-    const span = output.slice(rewrite.start, rewrite.end);
-    if (!/^persist\s*\(/.test(span.trimStart())) {
+  // One forward pass (issue #103): splicing each rewrite into the whole
+  // script cost O(rewrites × script length). Spans are checked back to
+  // front, the order the splice used, so the same drift is reported first.
+  // Spans never overlap (a nested marker is WIZZ-P051), so each one reads
+  // the original script exactly as the back-to-front splice read it; an
+  // overlap could only be a compiler bug and is reported as drift.
+  rewrites.sort((left, right) => left.start - right.start);
+  for (let index = rewrites.length - 1; index >= 0; index -= 1) {
+    const rewrite = rewrites[index];
+    const next = rewrites[index + 1];
+    const span = rawScript.slice(rewrite.start, rewrite.end);
+    if ((next !== undefined && rewrite.end > next.start) || !/^persist\s*\(/.test(span.trimStart())) {
       throw compilerDiagnostic(CODES.generator.persistSpanDrift,
         `Persistent initializer span no longer points at a persist() marker (compiler bug): ${JSON.stringify(span.slice(0, 40))}.`
       );
     }
-    output = output.slice(0, rewrite.start) + rewrite.replacement + output.slice(rewrite.end);
   }
-  return output;
+  const chunks = [];
+  let cursor = 0;
+  for (const rewrite of rewrites) {
+    chunks.push(rawScript.slice(cursor, rewrite.start), rewrite.replacement);
+    cursor = rewrite.end;
+  }
+  chunks.push(rawScript.slice(cursor));
+  return chunks.join('');
 }
 
 module.exports = { rewritePersistInitializers };
