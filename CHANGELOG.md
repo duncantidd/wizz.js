@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Added — A `public/` directory for static files (milestone 27, step 2; compiler 1.31.0 → 1.32.0)
+### Added — A `public/` directory for static files (milestone 27, step 2; compiler 1.31.0, unchanged)
 
 - Files in `public/`, beside the located `index.html` shell, are copied into the `dist/` root byte for byte, nested paths included, after the shell. `--compact` copies them unchanged too. A project without a shell copies none, and a project without `public/` builds exactly as before.
 - New `scripts/publicFiles.js` (shipped in the package and the local install) holds the shared rules: `findPublicDirectory`, `listPublicFiles`, `publicPathRefusal`, `collectBuildOwnedPaths`, and `requestPathToPublicPath`.
