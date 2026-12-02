@@ -38,6 +38,7 @@ const {
   buildProject,
   discoverWizzFiles,
   getRoutePath,
+  isErrorPagePath,
   KNOWN_ADAPTERS
 } = require('../build');
 const { discoverApiRoutes } = require('./apiRoutes');
@@ -362,11 +363,15 @@ function diagnosticsText(diagnostics) {
 async function projectOverviewHandler(args, { root }) {
   const input = resolveInputDirectory(root, args.inputDirectory);
   const components = [];
+  // The author error page (milestone 27): `<input>/Error.wizz`, or null.
+  let errorPage = null;
   let discoveryError;
   try {
     for (const inputPath of discoverWizzFiles(input.absolutePath)) {
+      const file = toPosixPath(path.relative(input.absolutePath, inputPath));
+      if (isErrorPagePath(input.absolutePath, inputPath)) errorPage = file;
       components.push({
-        file: toPosixPath(path.relative(input.absolutePath, inputPath)),
+        file,
         route: getRoutePath(input.absolutePath, inputPath)
       });
     }
@@ -394,6 +399,7 @@ async function projectOverviewHandler(args, { root }) {
     adapters: [...KNOWN_ADAPTERS],
     components,
     apiRoutes,
+    errorPage,
     templateLimits: templateLimitsStructured(),
     ...(discoveryError ? { discoveryError } : {})
   };
@@ -402,6 +408,7 @@ async function projectOverviewHandler(args, { root }) {
     `Wizz ${overview.versions.compiler} (syntax ${overview.versions.syntax}, output ${overview.versions.output})`,
     `Components: ${components.length} (${routed.length} routed: ${routed.map((component) => component.route).join(', ') || 'none'})`,
     `API routes: ${apiRoutes.map((route) => route.routePath).join(', ') || 'none'}`,
+    `Error page: ${errorPage ? `${input.relativePosix}/${errorPage} (404 and 500 responses)` : 'none (unknown paths get the shell with 200)'}`,
     `Document shell (index.html): ${overview.documentShell ? 'present' : 'missing'}`,
     `dist/ build output: ${overview.distPresent ? 'present' : 'absent'}`,
     `Known adapters: ${overview.adapters.join(', ')}`,
@@ -838,6 +845,16 @@ manifest, runs /api/** handlers behind the same request context as wizz
 dev, and never serves /server/**. Secrets load from a .env.server in the
 directory the host is started in (real environment values are never
 overridden) — secret files live in the project root, never in src/.
+
+Error page: an optional src/Error.wizz (beside App.wizz, never a route)
+receives export let status and export let message. wizz dev and the node
+adapter answer an extensionless path that matches no page with 404 and the
+rendered page (status 404, "Page not found"), and a request that fails
+outright with 500 ("Something went wrong"). The message is fixed per status
+and never carries error detail, which goes to the server log. The client
+router mounts the page for an unmatched path and when a route fails to load.
+A page whose server render throws still gets the shell with 200. Without
+Error.wizz, unknown paths get the shell with 200 and a bare "Not found".
 
 Server API routes: place handlers below src/server/api/*.js. Each handler
 exports a function receiving a frozen request context and returns the

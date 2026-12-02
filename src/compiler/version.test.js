@@ -143,8 +143,11 @@ test('pins the current contract versions so bumps are deliberate', () => {
   // compiler 1.30.0 / syntax 1.10.0 / output 1.17.0: milestone 25 step 4,
   // component tags at the template root (WIZZ-G010 retired), with the root
   // placeholder in create() and root ownership defined for destroy().
+  // compiler 1.31.0: milestone 27 step 1, the author error page (a project
+  // convention, a manifest export, and router and server behavior); syntax
+  // and output unchanged.
   assert.deepEqual({ ...VERSIONS }, {
-    compiler: '1.30.0',
+    compiler: '1.31.0',
     syntax: '1.10.0',
     output: '1.17.0'
   });

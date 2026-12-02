@@ -90,7 +90,26 @@ test('project_overview surveys the scaffolded project', async () => {
   assert.deepEqual(structured.apiRoutes, [{ routePath: '/api/health', filePath: 'server/api/health.js' }]);
   assert.match(text, /Components: 6/);
   assert.match(text, /\/api\/health/);
+  assert.equal(structured.errorPage, null);
+  assert.match(text, /Error page: none \(unknown paths get the shell with 200\)/);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('project_overview reports src/Error.wizz as the error page, not a route', async () => {
+  const root = createProjectFixture();
+  try {
+    fs.writeFileSync(path.join(root, 'src', 'Error.wizz'), '<script>\nexport let status = 0;\n</script><main>{status}</main>');
+    fs.mkdirSync(path.join(root, 'src', 'pages'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src', 'pages', 'error.wizz'), '<main>route</main>');
+    const { structured, text } = await createRegistry(root).call('project_overview', {});
+    assert.equal(structured.errorPage, 'Error.wizz');
+    const routes = Object.fromEntries(structured.components.map((component) => [component.file, component.route]));
+    assert.equal(routes['Error.wizz'], null);
+    assert.equal(routes['pages/error.wizz'], '/error');
+    assert.match(text, /Error page: src\/Error\.wizz \(404 and 500 responses\)/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('project_overview surveys a bare project with no pages, components, API routes, or App.css', async () => {
@@ -250,7 +269,7 @@ test('language_contract documents the version triple, language surface, and diag
   const { text } = await registry.call('language_contract', {});
   // The literal triple is pinned deliberately: a version bump fails this
   // test until the contract text has been reviewed against the compiler.
-  assert.match(text, /compiler 1\.30\.0, syntax 1\.10\.0, output 1\.17\.0/);
+  assert.match(text, /compiler 1\.31\.0, syntax 1\.10\.0, output 1\.17\.0/);
   // Reviewed for 1.23.0 / output 1.13.0 (issues #69 and #73): the expression grammar, bindings, and G026 warnings.
   // Reviewed for 1.24.0: a CLI-only release (milestone 24, wizz init --sample/--bare); syntax and output are unchanged, so the contract text stands as is.
   // Reviewed for 1.25.0: --compact (milestone 23) and a script-lexer line-terminator fix; no component syntax or generated output change, so the contract text stands as is.
@@ -266,6 +285,7 @@ test('language_contract documents the version triple, language surface, and diag
   assert.doesNotMatch(text, /take no children/);
   // Reviewed for 1.29.1: a CLI-only patch (.xml static content type); syntax and output are unchanged, so the contract text stands as is.
   // Reviewed for 1.30.0 (milestone 25 step 4): a component tag may be the template root.
+  // Reviewed for 1.31.0 (milestone 27 step 1): src/Error.wizz is a project file convention, not component syntax, so it is documented in dev_workflow and project_overview and the contract text stands as is.
   assert.match(text, /exactly one root: a native element or a component tag/);
   assert.match(text, /or as the template root\n  \(<Layout title="Home">\.\.\.<\/Layout>\)/);
   assert.match(text, /\(<TodoItem todo=\{todo\} onRemove=\{remove\} \/>\)/);
@@ -303,6 +323,9 @@ test('dev_workflow documents the real commands, deploy recipe, and secrets rule'
   assert.match(text, /\.env\.server/);
   assert.match(text, /wizz update/);
   assert.match(text, /server\/api/);
+  assert.match(text, /src\/Error\.wizz \(beside App\.wizz, never a route\)/);
+  assert.match(text, /with 404 and the\nrendered page/);
+  assert.match(text, /never carries error detail/);
   fs.rmSync(root, { recursive: true, force: true });
 });
 

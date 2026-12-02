@@ -14,6 +14,7 @@ const {
   discoverWizzFiles,
   getOutputPath,
   getRoutePath,
+  isErrorPagePath,
   validateRouteEntries,
   main,
   NODE_ADAPTER_HOST_FILENAME,
@@ -369,6 +370,7 @@ test('builds nested components into missing output directories', (t) => {
       '    "hydratableModulePath": "../pages/Home.hydrate.js"',
       '  }',
       '];',
+      'export const errorModule = null;',
       ''
     ].join('\n')
   );
@@ -401,6 +403,7 @@ test('emits the App root route when the project has no pages directory', (t) => 
       '    "hydratableModulePath": "../App.hydrate.js"',
       '  }',
       '];',
+      'export const errorModule = null;',
       ''
     ].join('\n')
   );
@@ -451,6 +454,7 @@ test('keeps pages whose imported component fails the gate client-only, chaining 
       '    "hydratableModulePath": null',
       '  }',
       '];',
+      'export const errorModule = null;',
       ''
     ].join('\n')
   );
@@ -573,6 +577,7 @@ test('vouches an eligible import graph so a component-importing page server-rend
       '    "hydratableModulePath": "../pages/Static.hydrate.js"',
       '  }',
       '];',
+      'export const errorModule = null;',
       ''
     ].join('\n')
   );
@@ -1350,9 +1355,9 @@ function reserveFreePort() {
 
 // Spawns `node dist/server.mjs` on a reserved free port and resolves once the
 // host's listen line appears on stdout; rejects if the host exits first.
-function startAdapterHost(t, distDirectory, extraEnv = {}) {
+function startAdapterHost(t, distDirectory, extraEnv = {}, nodeArgs = []) {
   return reserveFreePort().then((port) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(distDirectory, NODE_ADAPTER_HOST_FILENAME)], {
+    const child = spawn(process.execPath, [...nodeArgs, path.join(distDirectory, NODE_ADAPTER_HOST_FILENAME)], {
       env: { ...process.env, PORT: String(port), ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -1463,6 +1468,206 @@ test('the node adapter host serves the built project standalone', async (t) => {
     assert.equal((await fetch(`${url}/%2e%2e%2f%2e%2e%2fpackage.json`)).status, 404);
   } finally {
     child.kill();
+  }
+});
+
+// Milestone 27 step 1: the author error page.
+const ERROR_PAGE_SOURCE = [
+  '<script>',
+  'export let status = 0;',
+  "export let message = '';",
+  '</script>',
+  '<wizz:head><title>Error {status}</title></wizz:head>',
+  '<main class="error"><h1>{status}</h1><p>{message}</p></main>',
+  '<wizz:style>.error h1 { color: red }</wizz:style>'
+].join('\n');
+const CLIENT_ONLY_ERROR_PAGE_SOURCE = '<script>\nimport Ghost from "./components/Ghost.wizz";\nexport let status = 0;\n</script><main>{status}<Ghost /></main>';
+
+function createErrorPageProject(t, files = {}) {
+  const projectDirectory = createTemporaryDirectory();
+  t.after(() => fs.rmSync(projectDirectory, { recursive: true, force: true }));
+  const inputDirectory = path.join(projectDirectory, 'src');
+  const outputDirectory = path.join(projectDirectory, 'dist');
+  writeFile(path.join(projectDirectory, 'index.html'), '<!doctype html><html><head><title>t</title></head><body><div id="app"></div><script type="module" src="/runtime/main.js"></script></body></html>');
+  writeFile(path.join(inputDirectory, 'App.wizz'), '<main><h1>Home</h1></main>');
+  for (const [name, source] of Object.entries(files)) {
+    writeFile(path.join(inputDirectory, name), source);
+  }
+  return { projectDirectory, inputDirectory, outputDirectory };
+}
+
+async function importManifest(outputDirectory) {
+  const manifestPath = path.join(outputDirectory, 'runtime', 'routes.js');
+  writeFile(path.join(outputDirectory, 'package.json'), '{"type":"module"}');
+  return import(`${pathToFileURL(manifestPath).href}?v=${Date.now()}-${Math.random()}`);
+}
+
+test('src/Error.wizz is never a route and travels as the manifest errorModule', async (t) => {
+  const { inputDirectory, outputDirectory } = createErrorPageProject(t, {
+    'Error.wizz': ERROR_PAGE_SOURCE,
+    'pages/error.wizz': '<main><p>The /error page</p></main>'
+  });
+
+  assert.equal(getRoutePath(inputDirectory, path.join(inputDirectory, 'Error.wizz')), null);
+  assert.equal(isErrorPagePath(inputDirectory, path.join(inputDirectory, 'Error.wizz')), true);
+  assert.equal(isErrorPagePath(inputDirectory, path.join(inputDirectory, 'pages', 'error.wizz')), false);
+  assert.equal(isErrorPagePath(inputDirectory, path.join(inputDirectory, 'components', 'Error.wizz')), false);
+
+  const result = buildProject(inputDirectory, outputDirectory, createLogger());
+  assert.equal(result.failedCount, 0);
+
+  const { pageModules, errorModule } = await importManifest(outputDirectory);
+  assert.deepEqual(pageModules.map(({ routePath }) => routePath), ['/', '/error']);
+  assert.equal(pageModules[1].filePath, 'pages/error.wizz');
+  assert.deepEqual(errorModule, {
+    filePath: 'Error.wizz',
+    modulePath: '../Error.js',
+    serverModulePath: '../Error.server.js',
+    hydratableModulePath: '../Error.hydrate.js'
+  });
+  for (const file of ['Error.js', 'Error.server.js', 'Error.hydrate.js']) {
+    assert.equal(fs.existsSync(path.join(outputDirectory, file)), true, file);
+  }
+});
+
+test('a lowercase root error.wizz or a nested Error.wizz is an ordinary component', async (t) => {
+  const { inputDirectory, outputDirectory } = createErrorPageProject(t, {
+    'error.wizz': '<p>lower</p>',
+    'components/Error.wizz': '<p>nested</p>'
+  });
+  buildProject(inputDirectory, outputDirectory, createLogger());
+  const { errorModule } = await importManifest(outputDirectory);
+  // On a case-insensitive filesystem the discovered name is still `error.wizz`.
+  assert.equal(errorModule, null);
+});
+
+test('a client-only error page has null server paths in the manifest', async (t) => {
+  // An import with no build of its own fails the server gate, so the page
+  // ships client-only, like any route that fails it.
+  const { inputDirectory, outputDirectory } = createErrorPageProject(t, {
+    'Error.wizz': CLIENT_ONLY_ERROR_PAGE_SOURCE
+  });
+  buildProject(inputDirectory, outputDirectory, createLogger());
+  const { errorModule } = await importManifest(outputDirectory);
+  assert.deepEqual(errorModule, {
+    filePath: 'Error.wizz',
+    modulePath: '../Error.js',
+    serverModulePath: null,
+    hydratableModulePath: null
+  });
+});
+
+test('a compact manifest still exports a parseable errorModule', async (t) => {
+  const { inputDirectory, outputDirectory } = createErrorPageProject(t, { 'Error.wizz': ERROR_PAGE_SOURCE });
+  buildProject(inputDirectory, outputDirectory, createLogger(), { compact: true });
+  const { errorModule } = await importManifest(outputDirectory);
+  assert.equal(errorModule.serverModulePath, '../Error.server.js');
+});
+
+test('the node adapter host answers unknown pages with a 404 error page and failures with a 500 one', async (t) => {
+  const { projectDirectory, inputDirectory, outputDirectory } = createErrorPageProject(t, {
+    'Error.wizz': ERROR_PAGE_SOURCE,
+    'pages/client.wizz': '<script>\nimport Ghost from "../components/Ghost.wizz";\n</script><main><Ghost /></main>',
+    'server/api/health.js': 'export default function () { return { ok: true }; }\n'
+  });
+  buildProject(inputDirectory, outputDirectory, { log() {}, error() {} }, { adapter: 'node', compact: true });
+
+  // Test-only failure injection: a preload makes fs.existsSync throw for one
+  // request path, which escapes handleRequest to the top-level catch. The
+  // detail quotes a fake secret that must never reach the client.
+  const preloadPath = path.join(projectDirectory, 'force-failure.mjs');
+  writeFile(preloadPath, [
+    "import fs from 'node:fs';",
+    'const original = fs.existsSync;',
+    "fs.existsSync = (candidate) => { if (String(candidate).includes('force-failure')) throw new Error('forced failure SECRET=/etc/shadow'); return original(candidate); };"
+  ].join('\n'));
+
+  const host = await startAdapterHost(t, outputDirectory, {}, ['--import', pathToFileURL(preloadPath).href]);
+  const url = `http://127.0.0.1:${host.port}`;
+  try {
+    const missing = await fetch(`${url}/no-such-page`);
+    assert.equal(missing.status, 404);
+    assert.match(missing.headers.get('content-type') || '', /text\/html/);
+    const missingHtml = await missing.text();
+    assert.match(missingHtml, /<div id="app"><main class="error"[^>]*><h1[^>]*>404<\/h1><p[^>]*>Page not found<\/p>/);
+    assert.match(missingHtml, /<script type="application\/wizz-state" data-wizz-status="404">/);
+    assert.match(missingHtml, /<!--wizz:head-start--><title[^>]*>Error 404<\/title>/);
+
+    const failure = await fetch(`${url}/force-failure`);
+    assert.equal(failure.status, 500);
+    const failureHtml = await failure.text();
+    assert.match(failureHtml, />500<\/h1><p[^>]*>Something went wrong<\/p>/);
+    assert.match(failureHtml, /<script type="application\/wizz-state" data-wizz-status="500">/);
+    assert.equal(failureHtml.includes('SECRET'), false);
+    assert.equal(failureHtml.includes('shadow'), false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.match(host.stderr(), /forced failure SECRET/);
+
+    // Unchanged surfaces: routes, client-only routes, API misses, assets.
+    assert.equal((await fetch(`${url}/`)).status, 200);
+    const clientOnly = await fetch(`${url}/client`);
+    assert.equal(clientOnly.status, 200);
+    assert.equal((await clientOnly.text()).includes('application/wizz-state'), false);
+    const apiMiss = await fetch(`${url}/api/missing`);
+    assert.equal(apiMiss.status, 404);
+    assert.match(apiMiss.headers.get('content-type') || '', /application\/json/);
+    const assetMiss = await fetch(`${url}/missing.png`);
+    assert.equal(assetMiss.status, 404);
+    assert.equal(await assetMiss.text(), 'Not found');
+  } finally {
+    host.child.kill();
+  }
+});
+
+test('the node adapter host falls back when the error page itself throws, never retrying it', async (t) => {
+  const { projectDirectory, inputDirectory, outputDirectory } = createErrorPageProject(t, { 'Error.wizz': ERROR_PAGE_SOURCE });
+  buildProject(inputDirectory, outputDirectory, { log() {}, error() {} }, { adapter: 'node' });
+  // Replace the built server module with one that throws on every render.
+  fs.writeFileSync(path.join(outputDirectory, 'Error.server.js'), "export function renderComponent() { throw new Error('error page broke'); }\nexport function serializeInitialState() { return ''; }\n");
+  const preloadPath = path.join(projectDirectory, 'force-failure.mjs');
+  writeFile(preloadPath, "import fs from 'node:fs';\nconst o = fs.existsSync;\nfs.existsSync = (c) => { if (String(c).includes('force-failure')) throw new Error('outer failure'); return o(c); };\n");
+
+  const host = await startAdapterHost(t, outputDirectory, {}, ['--import', pathToFileURL(preloadPath).href]);
+  const url = `http://127.0.0.1:${host.port}`;
+  try {
+    // 404: the status stays truthful and the shell lets the router mount the page.
+    const missing = await fetch(`${url}/no-such-page`);
+    assert.equal(missing.status, 404);
+    const missingHtml = await missing.text();
+    assert.match(missingHtml, /<div id="app"><\/div>/);
+    assert.equal(missingHtml.includes('application/wizz-state'), false);
+
+    // 500: today's plain text, with both failures logged.
+    const failure = await fetch(`${url}/force-failure`);
+    assert.equal(failure.status, 500);
+    assert.equal(await failure.text(), 'Internal server error');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.match(host.stderr(), /outer failure/);
+    assert.match(host.stderr(), /Error page failed to render \(500\): error page broke/);
+    assert.match(host.stderr(), /Error page failed to render \(404\): error page broke/);
+  } finally {
+    host.child.kill();
+  }
+});
+
+test('without Error.wizz the node adapter host keeps the 200 shell for unknown pages and plain-text 500s', async (t) => {
+  const { projectDirectory, inputDirectory, outputDirectory } = createErrorPageProject(t);
+  buildProject(inputDirectory, outputDirectory, { log() {}, error() {} }, { adapter: 'node' });
+  const shell = fs.readFileSync(path.join(outputDirectory, 'index.html'), 'utf8');
+  const preloadPath = path.join(projectDirectory, 'force-failure.mjs');
+  writeFile(preloadPath, "import fs from 'node:fs';\nconst o = fs.existsSync;\nfs.existsSync = (c) => { if (String(c).includes('force-failure')) throw new Error('outer failure'); return o(c); };\n");
+
+  const host = await startAdapterHost(t, outputDirectory, {}, ['--import', pathToFileURL(preloadPath).href]);
+  const url = `http://127.0.0.1:${host.port}`;
+  try {
+    const missing = await fetch(`${url}/no-such-page`);
+    assert.equal(missing.status, 200);
+    assert.equal(await missing.text(), shell);
+    const failure = await fetch(`${url}/force-failure`);
+    assert.equal(failure.status, 500);
+    assert.equal(await failure.text(), 'Internal server error');
+  } finally {
+    host.child.kill();
   }
 });
 
