@@ -343,3 +343,56 @@ test('a nested mismatch remounts inside the child root and keeps the parent tree
   parent.destroy();
   assert.deepEqual(target.childNodes, []);
 });
+
+test('an import-shaped code sample in a template literal builds a loadable page (issue #128)', async (t) => {
+  // The documentation site's routing page: a real TopNav import plus a code
+  // sample, in a template literal, that shows the same import. The sample
+  // was hoisted as a second import, so every built module declared TopNav
+  // twice and failed to load with "Identifier 'TopNav' has already been
+  // declared", while the build reported success.
+  const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'wizz-import-sample-'));
+  t.after(() => fs.rmSync(projectDirectory, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(projectDirectory, 'src', 'components'), { recursive: true });
+  fs.writeFileSync(path.join(projectDirectory, 'src', 'App.wizz'), [
+    '<script>',
+    '  import TopNav from "./components/TopNav.wizz";',
+    '',
+    '  const sample = `<script>',
+    '  import TopNav from "./components/TopNav.wizz";',
+    '<\\/script>`;',
+    '</script>',
+    '',
+    '<main>',
+    '  <TopNav />',
+    '  <pre>{sample}</pre>',
+    '</main>'
+  ].join('\n'));
+  fs.writeFileSync(path.join(projectDirectory, 'src', 'components', 'TopNav.wizz'), '<nav>Docs</nav>');
+
+  const logger = { messages: [], errors: [], log(message) { this.messages.push(message); }, error(message) { this.errors.push(message); } };
+  const result = buildProject(path.join(projectDirectory, 'src'), path.join(projectDirectory, 'dist'), logger);
+  assert.deepEqual(result, { compiledCount: 2, failedCount: 0 });
+  fs.writeFileSync(path.join(projectDirectory, 'dist', 'package.json'), '{"type":"module"}');
+
+  const bust = `?test=${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  for (const [name, importLine] of [
+    ['App.js', /^import TopNav from /gm],
+    ['App.hydrate.js', /^import TopNav from /gm],
+    ['App.server.js', /^import \* as __wizzServer_TopNav from /gm]
+  ]) {
+    const modulePath = path.join(projectDirectory, 'dist', name);
+    const source = fs.readFileSync(modulePath, 'utf8');
+    assert.equal((source.match(importLine) || []).length, 1, `${name} imports TopNav once`);
+    assert.ok(!source.includes('import TopNav from "./components/TopNav.js";\nimport TopNav'), name);
+    // Loading the module evaluates its import declarations: a duplicate
+    // binding is a SyntaxError here, exactly as in the browser.
+    await import(`${pathToFileURL(modulePath).href}${bust}`);
+  }
+
+  const serverModule = await import(`${pathToFileURL(path.join(projectDirectory, 'dist', 'App.server.js')).href}${bust}`);
+  const { html } = serverModule.renderComponent();
+  // The sample survives as text: the import line inside it is content.
+  assert.ok(html.includes('<nav>Docs</nav>'));
+  assert.ok(html.includes('import TopNav from "./components/TopNav.wizz";'));
+  assert.ok(html.includes('&lt;/script&gt;'));
+});

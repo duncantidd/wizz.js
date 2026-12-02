@@ -85,7 +85,10 @@ const CODES = Object.freeze({
     // attributes, inside an element and outside {#each} bodies.
     duplicateSlot: 'WIZZ-P065',
     slotAttributes: 'WIZZ-P066',
-    slotPlacement: 'WIZZ-P067'
+    slotPlacement: 'WIZZ-P067',
+    // Two default .wizz imports binding one name (issue #128): the module
+    // would declare it twice and fail to load in the browser.
+    duplicateComponentImport: 'WIZZ-P068'
   }),
   // Reserved for the analyze stage; no author-facing analyze diagnostics
   // exist today (dependency analysis and ID assignment cannot fail on

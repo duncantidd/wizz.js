@@ -32,6 +32,59 @@ test('intercepts simple assignments', () => {
   assert.equal(interceptAssignments(input, ['count']), expected);
 });
 
+test('assembles many insertions in source order in one pass', () => {
+  // Issue #103: insertions are stitched together in a single forward pass
+  // instead of splicing the whole script once each. Pins the assembled text:
+  // a mutation at offset 0's statement, unterminated statements (`;` added),
+  // a persistent write riding its update, untouched text between them, and
+  // an insertion at the very end of the script.
+  const input = 'a = 1;\nlet keep = "a = 2;";\nb++\nfunction f() { p = 3; }\na += 4';
+  const expected = 'a = 1; __wizzQueueUpdate({ a: true });\nlet keep = "a = 2;";\n'
+    + 'b++; __wizzQueueUpdate({ b: true });\n'
+    + 'function f() { p = 3; __wizzQueueUpdate({ p: true }); __wizzPersistWrite("k", p); }\n'
+    + 'a += 4; __wizzQueueUpdate({ a: true });';
+  assert.equal(interceptAssignments(input, ['a', 'b', 'p'], [{ name: 'p', storageKey: 'k' }]), expected);
+});
+
+test('instruments a thousand statements without dropping or reordering any', () => {
+  const input = Array.from({ length: 1000 }, (_, index) => `n${index % 3} = ${index};`).join('\n');
+  const output = interceptAssignments(input, ['n0', 'n1', 'n2']);
+  const lines = output.split('\n');
+  assert.equal(lines.length, 1000);
+  lines.forEach((line, index) => {
+    assert.equal(line, `n${index % 3} = ${index}; __wizzQueueUpdate({ n${index % 3}: true });`);
+  });
+});
+
+test('a shared declared-names memo returns exactly what independent scans return', () => {
+  // Review follow-up to issue #103: semicolon-free declarations made every
+  // scan run to the end of the script. Scans now share a memo per token
+  // stream. Names and binding indices must match unshared scans for every
+  // keyword, including a later top-level comma that reopens a pattern and a
+  // destructuring default whose names are reads, not bindings.
+  const { collectDeclaredNames } = require('./assignmentInterceptor');
+  const { tokenizeScript } = require('../scriptLexer.js');
+  const script = [
+    'const f = () => { count += 1; }',
+    'let { a, b = fallback } = source',
+    'const g = () => { let inner = 1 }',
+    'var x = 1, y = 2',
+    'const [m, n] = pair',
+    'let tail = 0;',
+    'const h = () => {}'
+  ].join('\n');
+  const tokens = tokenizeScript(script);
+  const memo = new Map();
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (!['let', 'const', 'var'].includes(tokens[index].value)) continue;
+    const shared = collectDeclaredNames(tokens, index, memo);
+    const alone = collectDeclaredNames(tokens, index);
+    assert.deepEqual(shared.names, alone.names, `names for keyword at token ${index}`);
+    assert.deepEqual(shared.indices, alone.indices, `indices for keyword at token ${index}`);
+  }
+  assert.ok(memo.size > 0, 'the memo recorded shared points');
+});
+
 test('ignores initial let declarations', () => {
   const input = `let count = 0;`;
   assert.equal(interceptAssignments(input, ['count']), input);

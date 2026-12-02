@@ -77,6 +77,7 @@ const CORPUS = [
   ['WIZZ-P049', 'parser', "<script>let count = persist('count', 0, 1);</script><main>{count}</main>"],
   ['WIZZ-P050', 'parser', "<script>let count = persist(count, 0);</script><main>{count}</main>"],
   ['WIZZ-P051', 'parser', "<script>let a = persist('a', persist('b', 1));</script><main>{a}</main>"],
+  ['WIZZ-P068', 'parser', "<script>import Card from './Card.wizz';\nimport Card from './Other.wizz';</script><main><Card /></main>"],
   ['WIZZ-G012', 'generator', '<main on:click></main>'],
   ['WIZZ-G015', 'generator', "<script>export let title = 'a';\ntitle = 'b';</script><main>{title}</main>"],
   ['WIZZ-G017', 'server', "<script>let __wizzCount = 0;</script><main>{__wizzCount}</main>"],
