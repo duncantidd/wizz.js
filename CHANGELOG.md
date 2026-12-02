@@ -11,6 +11,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed — Only Real `.wizz` Imports Are Lifted (issue #128; compiler 1.31.0 → 1.31.1, syntax 1.10.0 → 1.10.1, output 1.18.0 unchanged)
+
+- `src/compiler/parser/componentImportExtractor.js` ran its line regex over the whole script. An import-shaped line inside a template literal, a string, or a comment was hoisted into the generated module as a real import. A code sample beside a real import of the same name made every built module declare the name twice. The build reported `ok: true`, and the browser failed with `SyntaxError: Identifier 'TopNav' has already been declared` (the docs site's `/docs/routing` page). Without a real import beside it, the phantom import silently loaded an unintended module, or 404ed.
+- Each regex match is now confirmed against the shared `scriptLexer`: a line counts only when its `import` keyword is an identifier token. Template text (with `${}` nesting and escaped backticks), strings, comments, and regex literals are single tokens, so nothing inside them qualifies, and those lines stay in the script byte for byte. The keyword's own offset is checked, because `^\s*` can start a match on an earlier blank line. The lexer runs only when some line matches.
+- New **WIZZ-P068**: two lifted imports that bind the same name are a located compile error at the second import, naming the first (`Component 'Card' is imported more than once at 3:3; the first import is at 1:1.`). That module never loaded.
+- Kept on purpose: a code-context import nested in a block is still lifted. It is invalid JavaScript, but lifting it always produced a working module, and syntax 1.x keeps such components compiling. Tightening it is a syntax decision, not part of this fix.
+- Versions: one patch release carries this fix and #103. Compiler 1.31.0 → 1.31.1, with `package.json` in lockstep. Syntax 1.10.0 → 1.10.1: the catalog grows additively, and the rejected form never worked (the 1.22.1 precedent). Output 1.18.0 is unchanged: no generator template changed. The `language_contract` Components section now says that quoted import-shaped lines are not imports and that a duplicate name is WIZZ-P068. The README's Nested Components section says the same.
+- Tests:
+  - `componentImportExtractor.test.js`: the issue's repro, line and block comments, a backslash-continued string, escaped backticks, nested `${}` holding backticks and `}`, `//` inside a string, an import after a multi-line template, CRLF, blank lines before the keyword, the nested-block compatibility case, an untouched import-free script, P068's message and locations (same and different sources), quoted duplicates that are not duplicates, and no `lastIndex` state leaking between calls, including after a throw.
+  - `diagnostics.test.js`: P068 in the compile corpus.
+  - `test/componentImports.test.js`: the docs-site page builds, each of `App.js`, `App.hydrate.js`, and `App.server.js` imports TopNav once and loads through the real ESM loader, and the sample renders as text. The test fails against the old extractor.
+
 ### Fixed — Compile Time Is Linear in Script Size (issue #103; released in compiler 1.31.1, see the #128 entry)
 
 - `compile()` time grew with the square of the `<script>` size. A component with 1,000 small handlers took about 1.2 s and 2,000 about 9 s. Now 1,000 take about 35 ms, 4,000 about 120 ms, and 8,000 about 270 ms (Node 24, warm compile).

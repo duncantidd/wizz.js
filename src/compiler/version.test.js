@@ -150,9 +150,12 @@ test('pins the current contract versions so bumps are deliberate', () => {
   // output 1.18.0: milestone 27 step 3, the quietConsole variant (no [wizz]
   // development warnings or head source locations under wizz build
   // --compact); compiler stays 1.31.0 for the same reason.
+  // compiler 1.31.1 / syntax 1.10.1: linear compile time (issue #103) and
+  // code-only component imports with WIZZ-P068 for a duplicate name (issue
+  // #128). Output unchanged.
   assert.deepEqual({ ...VERSIONS }, {
-    compiler: '1.31.0',
-    syntax: '1.10.0',
+    compiler: '1.31.1',
+    syntax: '1.10.1',
     output: '1.18.0'
   });
 });
@@ -170,7 +173,7 @@ test('the version table is frozen so callers cannot mutate the contract', () => 
     'use strict';
     VERSIONS.syntax = '9.9.9';
   }, TypeError);
-  assert.equal(VERSIONS.syntax, '1.10.0');
+  assert.equal(VERSIONS.syntax, '1.10.1');
 });
 
 test('the compiler major version leads or matches every contract major version', () => {

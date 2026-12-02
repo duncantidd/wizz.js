@@ -311,6 +311,8 @@ Script reconstruction handles both `Text` and `Expression` children. Normally th
 
 `extractComponentImports()` scans the script for default imports ending in `.wizz`, records `{ name, source }` pairs in source order, and removes the statements from the returned script. Only imports that are alone on their line are recognized (the regex anchors to the line), so `import` inside larger statements passes through untouched. Missing or non-string input returns `{ imports: [], script }` unchanged.
 
+The regex cannot tell code from text, so each match is confirmed against the shared `scriptLexer`: a line counts only when its `import` keyword is an identifier token. Import-shaped lines inside template literals (including `${}` nesting and escaped backticks), strings, and line or block comments stay in the script byte for byte (issue #128: a code sample in a template literal used to be hoisted as a real import). The lexer runs only when some line matches the regex. Two lifted imports that bind the same name are WIZZ-P068, located at the second import and naming the first, because the generated module would declare the name twice and fail to load. A code-context import nested in a block is still lifted, as it always was. That is invalid JavaScript, but lifting it has always produced a working module, so changing it is left to a syntax decision.
+
 ### `propExtractor.js` - Prop Declaration Extraction
 
 **Exports:** `extractProps(scriptContent)`, `RESERVED_PROP_NAMES`
