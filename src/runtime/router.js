@@ -36,9 +36,43 @@ export function createRouter({ routes, hydratableRoutes = {}, errorPage = null, 
     }
   }
 
+  // Removes the server-delivered head run (<!--wizz:head-start-->…
+  // <!--wizz:head-end--> in document.head). A hydrating module consumes it
+  // itself; when the router drops delivered markup without hydrating, the
+  // run would otherwise stay beside the fresh mount's own head nodes. A
+  // no-op when there is no run (it was consumed, or never delivered).
+  function stripHeadRun() {
+    const head = document.head;
+    if (!head || !head.childNodes) return;
+    let inside = false;
+    const run = [];
+    for (const node of [...head.childNodes]) {
+      if (node.nodeType === 8 && node.nodeValue === 'wizz:head-start') inside = true;
+      if (inside) run.push(node);
+      if (inside && node.nodeType === 8 && node.nodeValue === 'wizz:head-end') {
+        for (const runNode of run) head.removeChild(runNode);
+        return;
+      }
+    }
+  }
+
+  // Drops delivered server markup that will not be hydrated: the mount
+  // point's content and its head run.
+  function dropDelivery() {
+    clearTarget();
+    stripHeadRun();
+  }
+
+  // The statuses a server-delivered error page may declare. Anything else on
+  // the attribute is ignored, so the delivery is treated as a page.
+  const DELIVERED_ERROR_STATUSES = Object.freeze({ 404: 404, 500: 500 });
+
   // Reads the serialized initial state the dev server places beside the mount
   // point and removes the script, whose payload is consumed by this read.
   // Malformed payloads behave like an absent state so the route mounts fresh.
+  // A delivered error page carries data-wizz-status, so the router hydrates
+  // it as the error page whatever the pathname (a 500 can be delivered for
+  // a registered route).
   function findInitialState() {
     const stateScript = document.querySelector('script[type="application/wizz-state"]');
     if (!stateScript) return null;
@@ -49,8 +83,20 @@ export function createRouter({ routes, hydratableRoutes = {}, errorPage = null, 
     } catch {
       state = null;
     }
+    const declared = typeof stateScript.getAttribute === 'function'
+      ? stateScript.getAttribute('data-wizz-status')
+      : null;
+    const errorStatus = Object.prototype.hasOwnProperty.call(DELIVERED_ERROR_STATUSES, declared)
+      ? DELIVERED_ERROR_STATUSES[declared]
+      : null;
     stateScript.remove();
-    return { state };
+    return { state, errorStatus };
+  }
+
+  // Own-property lookup, so a pathname such as `constructor` from a custom
+  // navigate() call never resolves to an Object.prototype member.
+  function lookup(table, pathname) {
+    return Object.prototype.hasOwnProperty.call(table, pathname) ? table[pathname] : undefined;
   }
 
   // The bare fallback when the project has no error page, or the error page
@@ -79,7 +125,7 @@ export function createRouter({ routes, hydratableRoutes = {}, errorPage = null, 
     if (!errorPage) {
       // A document delivered for a route the router cannot claim must not
       // keep its server markup beside the fallback message.
-      if (delivery) clearTarget();
+      if (delivery) dropDelivery();
       renderFallback(status);
       return;
     }
@@ -103,13 +149,13 @@ export function createRouter({ routes, hydratableRoutes = {}, errorPage = null, 
       const module = await errorPage.load();
       if (token !== renderSequence) return;
       // Delivered markup that was not adopted must not sit beside the mount.
-      if (delivery) clearTarget();
+      if (delivery) dropDelivery();
       currentComponent = module.default(target, { ...props });
     } catch (error) {
       if (token !== renderSequence) return;
       reportError(error);
       currentComponent = null;
-      clearTarget();
+      dropDelivery();
       renderFallback(status);
     }
   }
@@ -122,16 +168,23 @@ export function createRouter({ routes, hydratableRoutes = {}, errorPage = null, 
     clearCurrentView();
 
     const pathname = window.location.pathname;
-    const loadComponent = routes[pathname];
+    const delivery = isHydrationCandidate ? findInitialState() : null;
+    // A delivered error page outranks the route table: the server answered
+    // this request with it (a 500 can be delivered for a registered route),
+    // so the router adopts it as the error page for that status.
+    if (delivery && delivery.errorStatus !== null) {
+      await renderError(delivery.errorStatus, delivery, token);
+      return;
+    }
+    const loadComponent = lookup(routes, pathname);
     if (!loadComponent) {
-      await renderError(404, isHydrationCandidate ? findInitialState() : null, token);
+      await renderError(404, delivery, token);
       return;
     }
 
     try {
-      if (isHydrationCandidate) {
-        const delivery = findInitialState();
-        const loadHydratable = hydratableRoutes[pathname];
+      if (delivery) {
+        const loadHydratable = lookup(hydratableRoutes, pathname);
 
         if (delivery && loadHydratable && delivery.state !== null) {
           try {
@@ -151,10 +204,8 @@ export function createRouter({ routes, hydratableRoutes = {}, errorPage = null, 
 
         // Server markup that will not be hydrated must be dropped before the
         // client mounts, or the fresh root would appear beside it.
-        if (delivery) {
-          if (token !== renderSequence) return;
-          clearTarget();
-        }
+        if (token !== renderSequence) return;
+        dropDelivery();
       }
 
       const module = await loadComponent();
@@ -167,7 +218,7 @@ export function createRouter({ routes, hydratableRoutes = {}, errorPage = null, 
       if (token !== renderSequence) return;
       reportError(error);
       currentComponent = null;
-      clearTarget();
+      dropDelivery();
       await renderError(500, null, token);
     }
   }

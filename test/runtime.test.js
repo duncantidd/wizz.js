@@ -21,6 +21,10 @@ function createDocument(target, options = {}) {
   const stateScript = options.stateScriptText === undefined ? null : {
     textContent: options.stateScriptText,
     removed: false,
+    // Milestone 27: a delivered error page declares data-wizz-status.
+    getAttribute(name) {
+      return name === 'data-wizz-status' && options.stateScriptStatus !== undefined ? options.stateScriptStatus : null;
+    },
     remove() { this.removed = true; }
   };
 
@@ -816,4 +820,171 @@ test('router destroy abandons a render still awaiting its import', async (t) => 
   await pending;
   assert.equal(mounted, 0);
   assert.deepEqual(target.childNodes, []);
+});
+
+// Review fixes for milestone 27 step 1: a delivered error page declares its
+// status, outranking the route table, and dropped deliveries take their head
+// run with them.
+test('router hydrates a delivered 500 error page on a registered route instead of the route', async (t) => {
+  const { createRouter } = await loadRouterForTest(t);
+  const target = createSplicingTarget();
+  target.appendChild({ name: 'server-error-500' });
+  const document = createDocument(target, { stateScriptText: '{}', stateScriptStatus: '500' });
+  const log = [];
+  let routeLoads = 0;
+  const router = createRouter({
+    routes: { '/home': async () => { routeLoads += 1; return { default: () => ({ destroy() {} }) }; } },
+    hydratableRoutes: { '/home': async () => { routeLoads += 1; return {}; } },
+    errorPage: createErrorPageStub(log),
+    target,
+    window: createWindow('/home'),
+    document
+  });
+
+  await router.render();
+  assert.equal(routeLoads, 0, 'the route never loads: the server answered with the error page');
+  assert.deepEqual(log, [['hydrate', { status: 500, message: 'Something went wrong' }, {}, ['server-error-500']]]);
+  assert.equal(document.stateScript.removed, true);
+
+  // Later navigation to the same route mounts it normally.
+  await router.navigate('/home');
+  assert.equal(routeLoads, 1);
+  assert.deepEqual(log.at(-1), ['destroy-hydrated', 500]);
+});
+
+test('router hydrates a delivered 500 error page on an unknown path with the 500 props, not 404', async (t) => {
+  const { createRouter } = await loadRouterForTest(t);
+  const target = createSplicingTarget();
+  target.appendChild({ name: 'server-error-500' });
+  const log = [];
+  const router = createRouter({
+    routes: {},
+    errorPage: createErrorPageStub(log),
+    target,
+    window: createWindow('/force-failure'),
+    document: createDocument(target, { stateScriptText: '{}', stateScriptStatus: '500' })
+  });
+
+  await router.render();
+  assert.deepEqual(log, [['hydrate', { status: 500, message: 'Something went wrong' }, {}, ['server-error-500']]]);
+});
+
+test('router ignores an unknown delivered status and treats the delivery as a page', async (t) => {
+  const { createRouter } = await loadRouterForTest(t);
+  const target = createSplicingTarget();
+  target.appendChild({ name: 'server-home' });
+  let hydrated = null;
+  const router = createRouter({
+    routes: { '/': async () => ({ default: () => ({ destroy() {} }) }) },
+    hydratableRoutes: { '/': async () => ({ hydrateComponent(hydrateTarget, props) { hydrated = props; return { destroy() {} }; } }) },
+    errorPage: createErrorPageStub([]),
+    target,
+    window: createWindow('/'),
+    document: createDocument(target, { stateScriptText: '{}', stateScriptStatus: '418' })
+  });
+
+  await router.render();
+  assert.deepEqual(hydrated, {});
+});
+
+test('router shows the bare fallback for a delivered error status when there is no error page', async (t) => {
+  const { createRouter } = await loadRouterForTest(t);
+  const target = createSplicingTarget();
+  target.appendChild({ name: 'server-error-500' });
+  const router = createRouter({
+    routes: { '/home': async () => ({ default: () => ({ destroy() {} }) }) },
+    target,
+    window: createWindow('/home'),
+    document: createDocument(target, { stateScriptText: '{}', stateScriptStatus: '500' })
+  });
+
+  await router.render();
+  assert.equal(target.childNodes.length, 1);
+  assert.equal(target.childNodes[0].textContent, 'Something went wrong');
+});
+
+function appendHeadRun(document, names) {
+  const start = { nodeType: 8, nodeValue: 'wizz:head-start' };
+  const end = { nodeType: 8, nodeValue: 'wizz:head-end' };
+  const authored = { nodeType: 1, nodeName: 'META', name: 'authored' };
+  document.head.appendChild(authored);
+  document.head.appendChild(start);
+  for (const name of names) document.head.appendChild({ nodeType: 1, nodeName: 'TITLE', name });
+  document.head.appendChild(end);
+  return authored;
+}
+
+test('router strips the delivered head run when the error page mounts fresh instead of hydrating', async (t) => {
+  const { createRouter } = await loadRouterForTest(t);
+  const target = createSplicingTarget();
+  target.appendChild({ name: 'server-error' });
+  const document = createDocument(target, { stateScriptText: '{}', stateScriptStatus: '404' });
+  const authored = appendHeadRun(document, ['server-title']);
+  const log = [];
+  const errorPage = createErrorPageStub(log);
+  errorPage.loadHydratable = async () => { throw new Error('hydratable chunk missing'); };
+  const router = createRouter({ routes: {}, errorPage, target, window: createWindow('/missing'), document });
+
+  await router.render();
+  assert.deepEqual(log, [['mount', { status: 404, message: 'Page not found' }]]);
+  // The shell's own head nodes stay; only the marker-delimited run goes.
+  assert.deepEqual(document.head.childNodes, [authored]);
+});
+
+test('router strips the delivered head run when a route drops unreadable delivered markup', async (t) => {
+  const { createRouter } = await loadRouterForTest(t);
+  const target = createSplicingTarget();
+  target.appendChild({ name: 'server-home' });
+  const document = createDocument(target, { stateScriptText: '{not json' });
+  const authored = appendHeadRun(document, ['server-title', 'server-meta']);
+  const router = createRouter({
+    routes: { '/': async () => ({ default: (mountTarget) => { mountTarget.appendChild({ name: 'client-home' }); return { destroy() {} }; } }) },
+    target,
+    window: createWindow('/'),
+    document
+  });
+
+  await router.render();
+  assert.deepEqual(target.childNodes.map((node) => node.name), ['client-home']);
+  assert.deepEqual(document.head.childNodes, [authored]);
+});
+
+test('router strips the delivered head run when a delivered route fails and the 500 page mounts', async (t) => {
+  const { createRouter } = await loadRouterForTest(t);
+  const target = createSplicingTarget();
+  target.appendChild({ name: 'server-home' });
+  const document = createDocument(target, { stateScriptText: '{}' });
+  const authored = appendHeadRun(document, ['server-title']);
+  const log = [];
+  const router = createRouter({
+    routes: { '/': () => Promise.reject(new Error('route chunk')) },
+    hydratableRoutes: { '/': () => Promise.reject(new Error('hydrate chunk')) },
+    errorPage: createErrorPageStub(log),
+    target,
+    window: createWindow('/'),
+    document
+  });
+
+  await router.render();
+  assert.deepEqual(log, [['mount', { status: 500, message: 'Something went wrong' }]]);
+  assert.deepEqual(target.childNodes.map((node) => node.name), ['error-500']);
+  assert.deepEqual(document.head.childNodes, [authored]);
+});
+
+test('router route lookups ignore Object.prototype members', async (t) => {
+  const { createRouter } = await loadRouterForTest(t);
+  const target = createSplicingTarget();
+  const log = [];
+  const router = createRouter({
+    routes: Object.fromEntries([['/', async () => ({ default: () => ({ destroy() {} }) })]]),
+    errorPage: createErrorPageStub(log),
+    target,
+    window: createWindow('/'),
+    document: createDocument(target)
+  });
+
+  await router.navigate('constructor');
+  assert.deepEqual(log, [['mount', { status: 404, message: 'Page not found' }]]);
+  await router.navigate('__proto__');
+  assert.deepEqual(log.at(-1), ['mount', { status: 404, message: 'Page not found' }]);
 });

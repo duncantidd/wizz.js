@@ -108,8 +108,12 @@ function buildApplication(inputDirectory, outputDirectory, projectDirectory, log
 // produced it: after a watch rebuild the new manifest is served immediately
 // and the previous build's server modules can never be rendered again.
 // Milestone 27 appends `export const errorModule = <JSON>;` after the page
-// array, so the array is searched for only before that export.
-const ERROR_MODULE_EXPORT = 'export const errorModule =';
+// array, so the array is searched for only before that export. The boundary
+// tolerates any whitespace, because a --compact manifest has none
+// (`];export const errorModule={...};`), and the LAST match is the real one:
+// the error entry's own paths are fixed (`Error.wizz`, `../Error.js`, ...),
+// so only a page path, which comes earlier, could ever contain the pattern.
+const ERROR_MODULE_EXPORT_PATTERN = /\];\s*export\s+const\s+errorModule\s*=\s*/g;
 
 function readManifestSource(outputDirectory) {
   const manifestPath = path.join(path.resolve(outputDirectory), 'runtime', 'routes.js');
@@ -117,12 +121,24 @@ function readManifestSource(outputDirectory) {
   return fs.readFileSync(manifestPath, 'utf8');
 }
 
+// Splits a manifest into the page-array source and the error-entry JSON, or
+// `errorSource: null` for a manifest from before the error page existed.
+function splitManifest(source) {
+  let boundary = null;
+  for (const match of source.matchAll(ERROR_MODULE_EXPORT_PATTERN)) boundary = match;
+  if (boundary === null) return { pagesSource: source, errorSource: null };
+  return {
+    // Keep the closing bracket the pattern consumed.
+    pagesSource: source.slice(0, boundary.index + 1),
+    errorSource: source.slice(boundary.index + boundary[0].length).trim().replace(/;\s*$/, '')
+  };
+}
+
 function readRouteTable(outputDirectory) {
   try {
     const fullSource = readManifestSource(outputDirectory);
     if (fullSource === null) return null;
-    const errorExportIndex = fullSource.indexOf(ERROR_MODULE_EXPORT);
-    const manifestSource = errorExportIndex === -1 ? fullSource : fullSource.slice(0, errorExportIndex);
+    const manifestSource = splitManifest(fullSource).pagesSource;
     const arrayStart = manifestSource.indexOf('[');
     const arrayEnd = manifestSource.lastIndexOf(']');
     if (arrayStart === -1 || arrayEnd <= arrayStart) return null;
@@ -160,10 +176,9 @@ function readErrorEntry(outputDirectory) {
   try {
     const source = readManifestSource(outputDirectory);
     if (source === null) return null;
-    const exportIndex = source.indexOf(ERROR_MODULE_EXPORT);
-    if (exportIndex === -1) return null;
-    const jsonSource = source.slice(exportIndex + ERROR_MODULE_EXPORT.length).trim().replace(/;\s*$/, '');
-    const errorModule = JSON.parse(jsonSource);
+    const { errorSource } = splitManifest(source);
+    if (errorSource === null) return null;
+    const errorModule = JSON.parse(errorSource);
     if (!errorModule || typeof errorModule !== 'object') return null;
     const runtimeDirectory = path.join(path.resolve(outputDirectory), 'runtime');
     return {
@@ -220,7 +235,18 @@ const ERROR_PAGE_MESSAGES = Object.freeze({ 404: 'Page not found', 500: 'Somethi
 
 async function renderErrorDocument(errorEntry, indexPath, status) {
   if (!errorEntry || !errorEntry.serverModulePath) return null;
-  return renderServerDocument(errorEntry.serverModulePath, indexPath, { status, message: ERROR_PAGE_MESSAGES[status] });
+  return renderServerDocument(errorEntry.serverModulePath, indexPath, { status, message: ERROR_PAGE_MESSAGES[status] }, status);
+}
+
+// The state script of a delivered error page declares its status, so the
+// client router hydrates it as the error page whatever the pathname: a 500
+// can answer a registered route, which the router would otherwise claim.
+// The status is one of the fixed table's keys, never request data.
+const STATE_SCRIPT_OPEN = '<script type="application/wizz-state">';
+function tagErrorStatus(stateScript, status) {
+  return stateScript.startsWith(STATE_SCRIPT_OPEN)
+    ? `<script type="application/wizz-state" data-wizz-status="${status}">${stateScript.slice(STATE_SCRIPT_OPEN.length)}`
+    : stateScript;
 }
 
 // An extensionless path no page route claims: the shell with 200 when the
@@ -266,14 +292,15 @@ async function sendServerErrorPage(errorEntry, indexPath, response, logger) {
   response.end(document);
 }
 
-async function renderServerDocument(serverModulePath, indexPath, props) {
+async function renderServerDocument(serverModulePath, indexPath, props, errorStatus = null) {
   // Cache-bust by file mtime: a rebuild rewrites the server module, so the
   // new mtime forms a fresh module URL and the in-process ESM cache can
   // never deliver a stale render after an edit.
   const { mtimeMs } = fs.statSync(serverModulePath);
   const serverModule = await import(`${pathToFileURL(serverModulePath).href}?v=${mtimeMs}`);
   const { html, state, head } = serverModule.renderComponent(props);
-  const stateScript = serverModule.serializeInitialState(state);
+  const serializedState = serverModule.serializeInitialState(state);
+  const stateScript = errorStatus === null ? serializedState : tagErrorStatus(serializedState, errorStatus);
   const shell = fs.readFileSync(indexPath, 'utf8');
   const mountPoint = '<div id="app"></div>';
 

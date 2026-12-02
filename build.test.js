@@ -1590,13 +1590,14 @@ test('the node adapter host answers unknown pages with a 404 error page and fail
     assert.match(missing.headers.get('content-type') || '', /text\/html/);
     const missingHtml = await missing.text();
     assert.match(missingHtml, /<div id="app"><main class="error"[^>]*><h1[^>]*>404<\/h1><p[^>]*>Page not found<\/p>/);
-    assert.match(missingHtml, /application\/wizz-state/);
+    assert.match(missingHtml, /<script type="application\/wizz-state" data-wizz-status="404">/);
     assert.match(missingHtml, /<!--wizz:head-start--><title[^>]*>Error 404<\/title>/);
 
     const failure = await fetch(`${url}/force-failure`);
     assert.equal(failure.status, 500);
     const failureHtml = await failure.text();
     assert.match(failureHtml, />500<\/h1><p[^>]*>Something went wrong<\/p>/);
+    assert.match(failureHtml, /<script type="application\/wizz-state" data-wizz-status="500">/);
     assert.equal(failureHtml.includes('SECRET'), false);
     assert.equal(failureHtml.includes('shadow'), false);
     await new Promise((resolve) => setTimeout(resolve, 50));

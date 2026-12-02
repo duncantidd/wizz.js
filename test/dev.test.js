@@ -1601,7 +1601,7 @@ test('an unknown page answers 404 with the server-rendered error page and its st
   assert.equal(missing.status, 404);
   assert.match(missing.headers.get('content-type') || '', /text\/html/);
   const html = await missing.text();
-  assert.match(html, /<div id="app"><main class="error"[^>]*><h1[^>]*>404<\/h1><p[^>]*>Page not found<\/p><\/main><\/div>\n {2}<script type="application\/wizz-state"/);
+  assert.match(html, /<div id="app"><main class="error"[^>]*><h1[^>]*>404<\/h1><p[^>]*>Page not found<\/p><\/main><\/div>\n {2}<script type="application\/wizz-state" data-wizz-status="404">/);
   assert.match(html, /<!--wizz:head-start--><title[^>]*>Error 404<\/title>/);
   assert.match(html, /\/_wizz\/reload/);
 
@@ -1655,7 +1655,7 @@ test('a request that fails outright answers 500 with the error page and logs onl
   assert.equal(response.status, 500);
   const html = await response.text();
   assert.match(html, />500<\/h1><p[^>]*>Something went wrong<\/p>/);
-  assert.match(html, /application\/wizz-state/);
+  assert.match(html, /<script type="application\/wizz-state" data-wizz-status="500">/);
   assert.equal(html.includes('SECRET'), false);
   assert.equal(html.includes('exploded'), false);
   assert.equal(logger.errors.length, 1);
@@ -1740,6 +1740,37 @@ test('readErrorEntry reads the manifest export and tolerates absence and damage'
   assert.deepEqual([...readRouteTable(dist).keys()], ['/']);
 });
 
+test('readErrorEntry and readRouteTable read a --compact manifest from a real build', (t) => {
+  const projectDirectory = createErrorPageProject(t, {
+    'Error.wizz': ERROR_PAGE,
+    'pages/about.wizz': '<main><p>About</p></main>'
+  });
+  const dist = path.join(projectDirectory, 'dist');
+  const { buildProject } = require('../build');
+  buildProject(path.join(projectDirectory, 'src'), dist, createLogger(), { compact: true });
+  const source = fs.readFileSync(path.join(dist, 'runtime', 'routes.js'), 'utf8');
+  // The compact boundary has no whitespace at all.
+  assert.match(source, /\];export const errorModule=\{/);
+
+  assert.deepEqual(readErrorEntry(dist), { serverModulePath: path.join(dist, 'Error.server.js') });
+  assert.deepEqual([...readRouteTable(dist).keys()], ['/', '/about']);
+});
+
+test('a page path containing the export boundary text cannot truncate the manifest', (t) => {
+  const dist = createTemporaryDirectory();
+  t.after(() => fs.rmSync(dist, { recursive: true, force: true }));
+  const { compactJs } = require('../src/compiler/compact');
+  // Only a page path can carry the pattern; the error entry's paths are fixed,
+  // so the last boundary is the real one. Both layouts are checked.
+  const pages = [{ routePath: '/odd', filePath: 'pages/x];export const errorModule={}.wizz', serverModulePath: null }];
+  const source = `export const pageModules = ${JSON.stringify(pages, null, 2)};\nexport const errorModule = {"serverModulePath":"../Error.server.js"};\n`;
+  for (const manifest of [source, compactJs(source)]) {
+    writeFile(path.join(dist, 'runtime', 'routes.js'), manifest);
+    assert.deepEqual([...readRouteTable(dist).keys()], ['/odd']);
+    assert.deepEqual(readErrorEntry(dist), { serverModulePath: path.join(dist, 'Error.server.js') });
+  }
+});
+
 test('a delivered 404 error page hydrates with the router props without recreating DOM', async (t) => {
   // No head block here: this test's minimal document has no head surface.
   const projectDirectory = createErrorPageProject(t, {
@@ -1749,9 +1780,9 @@ test('a delivered 404 error page hydrates with the router props without recreati
   const url = await startProject(t, projectDirectory);
 
   const delivered = await (await fetch(`${url}/no-such-page`)).text();
-  const markupMatch = /<div id="app">([\s\S]*?)<\/div>\n {2}<script type="application\/wizz-state">/.exec(delivered);
+  const markupMatch = /<div id="app">([\s\S]*?)<\/div>\n {2}<script type="application\/wizz-state" data-wizz-status="404">/.exec(delivered);
   assert.ok(markupMatch);
-  const state = JSON.parse(/<script type="application\/wizz-state">(.*?)<\/script>/.exec(delivered)[1]);
+  const state = JSON.parse(/<script type="application\/wizz-state" data-wizz-status="404">(.*?)<\/script>/.exec(delivered)[1]);
 
   const document = createHydrationDocument();
   const originalDocument = global.document;

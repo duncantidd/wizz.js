@@ -1002,14 +1002,26 @@ async function handleApiRequest(request, response, url, requestPath) {
 // rule). The client router passes the same values, so hydration matches.
 const ERROR_PAGE_MESSAGES = { 404: 'Page not found', 500: 'Something went wrong' };
 
-async function renderDocument(moduleEntry, props) {
+// A delivered error page's state script declares its status, so the client
+// router hydrates it as the error page whatever the pathname: a 500 can
+// answer a registered route, which the router would otherwise claim. The
+// status is one of the fixed table's keys, never request data.
+const STATE_SCRIPT_OPEN = '<script type="application/wizz-state">';
+function tagErrorStatus(stateScript, status) {
+  return stateScript.startsWith(STATE_SCRIPT_OPEN)
+    ? '<script type="application/wizz-state" data-wizz-status="' + status + '">' + stateScript.slice(STATE_SCRIPT_OPEN.length)
+    : stateScript;
+}
+
+async function renderDocument(moduleEntry, props, errorStatus = null) {
   // Manifest paths resolve relative to runtime/. The ESM cache holds the
   // module after its first import, and renderComponent() is stateless, so
   // concurrent requests are safe.
   const serverModulePath = path.resolve(runtimeDirectory, moduleEntry.serverModulePath);
   const serverModule = await import(pathToFileURL(serverModulePath).href);
   const { html, state, head } = serverModule.renderComponent(props);
-  const stateScript = serverModule.serializeInitialState(state);
+  const serializedState = serverModule.serializeInitialState(state);
+  const stateScript = errorStatus === null ? serializedState : tagErrorStatus(serializedState, errorStatus);
   // Marker-delimited so the client's hydration run can locate the delivered
   // head. html goes INSIDE the mount point; the state script is its sibling —
   // never inside, or the hydration walk's child count is wrong.
@@ -1026,7 +1038,7 @@ async function renderDocument(moduleEntry, props) {
 // here is the caller's to answer with today's body.
 async function renderErrorDocument(status) {
   if (!errorModule || !errorModule.serverModulePath) return null;
-  return renderDocument(errorModule, { status, message: ERROR_PAGE_MESSAGES[status] });
+  return renderDocument(errorModule, { status, message: ERROR_PAGE_MESSAGES[status] }, status);
 }
 
 // An extensionless path no page route claims. With no error page this is the
