@@ -88,10 +88,14 @@ test('project_overview surveys the scaffolded project', async () => {
   assert.equal(files['pages/Home.wizz'], '/home');
   assert.equal(files['components/Counter.wizz'], null);
   assert.deepEqual(structured.apiRoutes, [{ routePath: '/api/health', filePath: 'server/api/health.js' }]);
-  assert.match(text, /Components: 6/);
+  assert.match(text, /Components: 7/);
   assert.match(text, /\/api\/health/);
-  assert.equal(structured.errorPage, null);
-  assert.match(text, /Error page: none \(unknown paths get the shell with 200\)/);
+  // The sample ships an error page and a favicon in public/ (milestone 27).
+  assert.equal(structured.errorPage, 'Error.wizz');
+  assert.equal(files['Error.wizz'], null);
+  assert.match(text, /Error page: src\/Error\.wizz \(404 and 500 responses\)/);
+  assert.deepEqual(structured.publicFiles, { directory: 'public', files: ['favicon.svg'], skipped: [], refused: [] });
+  assert.match(text, /Public files: public\/ \(1 file, copied to the dist root as is\)/);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -126,6 +130,32 @@ test('project_overview surveys a bare project with no pages, components, API rou
     assert.match(text, /Components: 1 \(1 routed: \/\)/);
     assert.match(text, /API routes: none/);
     assert.doesNotMatch(text, /Discovery error/);
+    assert.equal(structured.errorPage, null);
+    assert.match(text, /Error page: none \(unknown paths get the shell with 200\)/);
+    assert.deepEqual(structured.publicFiles, { directory: 'public', files: ['favicon.svg'], skipped: [], refused: [] });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('project_overview reports a missing public/ and skipped public entries', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wizz-mcp-tools-public-'));
+  try {
+    initProject(root, { template: 'bare' });
+    fs.rmSync(path.join(root, 'public'), { recursive: true, force: true });
+    const missing = await createRegistry(root).call('project_overview', {});
+    assert.equal(missing.structured.publicFiles, null);
+    assert.match(missing.text, /Public files: none \(add a public\/ directory beside index\.html\)/);
+
+    fs.mkdirSync(path.join(root, 'public'));
+    fs.writeFileSync(path.join(root, 'public', 'robots.txt'), 'User-agent: *\n');
+    fs.writeFileSync(path.join(root, 'public', '.env'), 'SECRET=1\n');
+    fs.writeFileSync(path.join(root, 'public', 'index.html'), '<p>shadow</p>');
+    const { structured, text } = await createRegistry(root).call('project_overview', {});
+    // Dotfiles are invisible; a refused file is listed with its reason.
+    assert.deepEqual(structured.publicFiles.files, ['index.html', 'robots.txt']);
+    assert.deepEqual(structured.publicFiles.refused, [{ file: 'index.html', reason: 'it collides with a file the build writes' }]);
+    assert.match(text, /Public files: public\/ \(2 files; 1 refused, so the build fails and copies none: index\.html\)/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -211,9 +241,9 @@ test('build_project returns the machine-readable envelope for the scaffolded pro
   const { structured, text } = await registry.call('build_project', {});
   assert.equal(structured.format, 'wizz-build-diagnostics@1');
   assert.equal(structured.ok, true);
-  assert.equal(structured.compiledCount, 6);
+  assert.equal(structured.compiledCount, 7);
   assert.equal(structured.failedCount, 0);
-  assert.equal(structured.files.length, 6);
+  assert.equal(structured.files.length, 7);
   assert.ok(fs.existsSync(path.join(root, 'dist', 'App.js')));
   assert.match(text, /succeeded/);
   fs.rmSync(root, { recursive: true, force: true });
@@ -286,6 +316,7 @@ test('language_contract documents the version triple, language surface, and diag
   // Reviewed for 1.29.1: a CLI-only patch (.xml static content type); syntax and output are unchanged, so the contract text stands as is.
   // Reviewed for 1.30.0 (milestone 25 step 4): a component tag may be the template root.
   // Reviewed for 1.31.0 (milestone 27 step 1): src/Error.wizz is a project file convention, not component syntax, so it is documented in dev_workflow and project_overview and the contract text stands as is.
+  // Reviewed for 1.31.0 (milestone 27 step 2, same release as step 1): public/ is a project directory copied into dist as is, documented in dev_workflow and project_overview; the contract text stands as is.
   assert.match(text, /exactly one root: a native element or a component tag/);
   assert.match(text, /or as the template root\n  \(<Layout title="Home">\.\.\.<\/Layout>\)/);
   assert.match(text, /\(<TodoItem todo=\{todo\} onRemove=\{remove\} \/>\)/);

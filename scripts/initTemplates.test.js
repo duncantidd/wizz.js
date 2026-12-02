@@ -31,7 +31,9 @@ test('the sample set covers exactly the canonical starter files', () => {
     'README.md',
     'index.html',
     'App.css',
+    'public/favicon.svg',
     'src/App.wizz',
+    'src/Error.wizz',
     'src/pages/Home.wizz',
     'src/components/Counter.wizz',
     'src/components/Card.wizz',
@@ -195,7 +197,7 @@ test('the starter API handler demonstrates the request context and the secrets r
 });
 
 test('the bare set writes only the canonical shape: README, shell, and a placeholder App', () => {
-  assert.deepEqual(Object.keys(BARE), ['README.md', 'index.html', 'src/App.wizz']);
+  assert.deepEqual(Object.keys(BARE), ['README.md', 'index.html', 'public/favicon.svg', 'src/App.wizz']);
   // Nothing from the sample's optional surface.
   for (const templatePath of Object.keys(BARE)) {
     assert.doesNotMatch(templatePath, /^App\.css$|^src\/(components|pages|server)\//);
@@ -214,8 +216,9 @@ test('the bare document shell keeps the runtime mount contract and links no styl
   assert.match(shell, /<meta name="viewport"/);
   assert.match(shell, /<\/head>/);
   // There is no App.css to link: a dangling link would 404 on every load.
+  // The only link is the favicon, which public/favicon.svg serves.
   assert.doesNotMatch(shell, /App\.css/);
-  assert.doesNotMatch(shell, /<link\b/i);
+  assert.deepEqual(shell.match(/<link\b[^>]*>/gi), ['<link rel="icon" type="image/svg+xml" href="/favicon.svg">']);
 });
 
 test('the bare App is a self-contained placeholder with no imports or styles', () => {

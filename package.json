@@ -40,6 +40,7 @@
     "scripts/cli.js",
     "scripts/dev.js",
     "scripts/apiRoutes.js",
+    "scripts/publicFiles.js",
     "scripts/mcp.js",
     "scripts/mcpProtocol.js",
     "scripts/mcpTools.js",

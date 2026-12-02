@@ -2,7 +2,14 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { buildProject, discoverWizzFiles } = require('../build');
+const { buildProject, collectOwnedOutputPaths, discoverWizzFiles, findDocumentShell } = require('../build');
+const {
+  collectBuildOwnedPaths,
+  findPublicDirectory,
+  publicPathRefusal,
+  requestPathToPublicPath,
+  resolvePublicSource
+} = require('./publicFiles');
 const {
   API_ROUTE_PREFIX,
   createApiRequestContext,
@@ -437,6 +444,37 @@ function createRequestHandler(outputDirectory, options = {}) {
   const apiDirectory = options.apiDirectory || null;
   const reloadClients = options.reloadClients || null;
   const getErrorEntry = options.getErrorEntry || (() => readErrorEntry(resolvedOutputDirectory));
+  // The project's public/ directory, or null (direct callers that pass none
+  // serve only the output directory, as before).
+  const publicDirectory = options.publicDirectory ? path.resolve(options.publicDirectory) : null;
+  // The lowercased output paths the build owns (modules, maps, routes): a
+  // public file with one of these paths is never served from source.
+  const noOwnedPaths = collectBuildOwnedPaths([], []);
+  const getOwnedPaths = options.getOwnedPaths || (() => noOwnedPaths);
+
+  // A decoded request path's public source file, or null. Dot segments,
+  // backslashes, and reserved or build-owned paths never reach the
+  // filesystem, and the canonical path must stay inside public/ and pass
+  // through no dot entry (resolvePublicSource, the listing's own rule).
+  function resolvePublicFile(requestPath) {
+    if (publicDirectory === null) return null;
+    const relativePath = requestPathToPublicPath(requestPath);
+    if (relativePath === null || publicPathRefusal(relativePath, getOwnedPaths()) !== null) return null;
+    return resolvePublicSource(publicDirectory, relativePath);
+  }
+
+  // `typePath` names the content type: for a public symlink it is the
+  // link's own name, which is the name the build copies it under.
+  function sendStaticFile(filePath, response, typePath = filePath) {
+    if (path.extname(typePath) === '.html') {
+      const content = fs.readFileSync(filePath, 'utf8');
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      response.end(injectReloadScript(content));
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': MIME_TYPES[path.extname(typePath)] || 'application/octet-stream' });
+    fs.createReadStream(filePath).pipe(response);
+  }
 
   // Milestone 27: a request that fails outright answers 500 with the error
   // page (or the plain text when there is none) instead of an uncaught throw.
@@ -519,6 +557,17 @@ function createRequestHandler(outputDirectory, options = {}) {
       return;
     }
 
+    // Milestone 27 step 2: public files are served from the source
+    // directory, so an edit shows on the next request without a rebuild.
+    // The build's own refusal rules apply first, so a public file can never
+    // shadow a generated module, a route, or a reserved path, even one added
+    // after the last build.
+    const publicFilePath = resolvePublicFile(requestPath);
+    if (publicFilePath !== null) {
+      sendStaticFile(publicFilePath, response, requestPath);
+      return;
+    }
+
     const filePath = path.resolve(resolvedOutputDirectory, `.${requestPath}`);
     const isInsideOutput = filePath === resolvedOutputDirectory
       || filePath.startsWith(`${resolvedOutputDirectory}${path.sep}`);
@@ -528,14 +577,7 @@ function createRequestHandler(outputDirectory, options = {}) {
       && isWithinRealRoot(filePath, resolvedOutputDirectory);
 
     if (isFile) {
-      if (path.extname(filePath) === '.html') {
-        const content = fs.readFileSync(filePath, 'utf8');
-        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        response.end(injectReloadScript(content));
-        return;
-      }
-      response.writeHead(200, { 'Content-Type': MIME_TYPES[path.extname(filePath)] || 'application/octet-stream' });
-      fs.createReadStream(filePath).pipe(response);
+      sendStaticFile(filePath, response);
       return;
     }
 
@@ -688,17 +730,32 @@ function startDevelopmentServer(options = {}) {
     logger.log(`Loaded ${loadedEnvCount} server environment variable(s) from .env.server.`);
   }
 
-  buildApplication(inputDirectory, outputDirectory, projectDirectory, logger, build);
+  // The paths a public file may not take change only when .wizz files do,
+  // which is exactly when a rebuild runs, so the set is refreshed with it.
+  let ownedPaths = collectBuildOwnedPaths([], []);
+  const rebuild = () => {
+    buildApplication(inputDirectory, outputDirectory, projectDirectory, logger, build);
+    try {
+      ownedPaths = collectOwnedOutputPaths(inputDirectory);
+    } catch {
+      // Discovery failed (the build reported it): keep the last known set.
+    }
+  };
+
+  rebuild();
   assertDocumentShell(outputDirectory);
   const reloadClients = new Set();
   const server = http.createServer(createRequestHandler(outputDirectory, {
     logger,
     apiDirectory: path.join(inputDirectory, 'server', 'api'),
-    reloadClients
+    reloadClients,
+    // public/ beside the shell the build locates, the directory it copies.
+    publicDirectory: findPublicDirectory(findDocumentShell(inputDirectory)),
+    getOwnedPaths: () => ownedPaths
   }));
   const watcher = watchSourceFiles(inputDirectory, (eventType, fileName) => {
     logger.log(`Rebuilding after ${eventType}: ${fileName}`);
-    buildApplication(inputDirectory, outputDirectory, projectDirectory, logger, build);
+    rebuild();
     for (const clientResponse of reloadClients) {
       try {
         clientResponse.write('data: reload\n\n');

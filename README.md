@@ -35,7 +35,7 @@ The sample project is the showcase starter: the global design-token stylesheet (
 
 A Wizz project contains only source files. The framework is not vendored into the project: the compiler, runtime, and CLI live in the managed install (`${XDG_DATA_HOME:-~/.local/share}/wizz`), and the `wizz` command loads them from there.
 
-You edit only `index.html`, `App.css`, and `src/**/*.wizz`. Everything else is generated: `wizz dev` and `wizz build` write `dist/` containing the compiled component modules, a copy of the runtime (`dist/runtime/`), and the extracted `wizz.css`. Treat `dist/` as disposable build output — browsers never see the compiler, and the generated `dist/` is self-contained for deployment.
+You edit only `index.html`, `App.css`, `public/**`, and `src/**/*.wizz`. Everything else is generated: `wizz dev` and `wizz build` write `dist/` containing the compiled component modules, a copy of the runtime (`dist/runtime/`), the extracted `wizz.css`, and copies of your [static files](#static-files). Treat `dist/` as disposable build output — browsers never see the compiler, and the generated `dist/` is self-contained for deployment.
 
 To upgrade the installed framework after a new release, run `wizz update` (or re-run the installer; the install is a snapshot, not a link to any repository).
 
@@ -107,8 +107,10 @@ wizz build
 This compiles `src` into `dist`. To choose both directories explicitly, pass both arguments:
 
 ```bash
-wizz build components public
+wizz build components out
 ```
+
+The output directory may not be, contain, or sit inside the project's `public/` directory ([Static files](#static-files)).
 
 Add `--json` (in any argument position) to print a machine-parsable diagnostics envelope to stdout instead of the per-file prose — for editor and CI integrations:
 
@@ -134,7 +136,7 @@ Every compiler diagnostic carries a stable code (`WIZZ-P###` for parse-stage fai
 
 ### Compact production builds
 
-`wizz build --compact` (in any argument position, at most once) shrinks everything the build emits for production deployment: the generated client, `.server.js`, and `.hydrate.js` modules, the copied `dist/runtime/**` and both manifests, `wizz.css` and the copied `App.css`, `dist/index.html`, and — with `--adapter node` — `dist/server.mjs`. The compactor is hand-rolled and conservative: it removes comments and insignificant whitespace and nothing else, with no identifier mangling or other rewrites, so the compacted `dist/` behaves exactly like a normal build. Strings, template literals, regex literals, and line breaks that automatic semicolon insertion depends on survive unchanged; in CSS, strings, `url(...)`, escapes, and whitespace that is a descendant combinator are kept; in HTML, tags and the contents of `<pre>`, `<textarea>`, `<script>` (including the `application/wizz-state` payload), and `<style>` are copied byte for byte. Authored API handlers under `dist/server/**` stay verbatim copies.
+`wizz build --compact` (in any argument position, at most once) shrinks everything the build emits for production deployment: the generated client, `.server.js`, and `.hydrate.js` modules, the copied `dist/runtime/**` and both manifests, `wizz.css` and the copied `App.css`, `dist/index.html`, and — with `--adapter node` — `dist/server.mjs`. The compactor is hand-rolled and conservative: it removes comments and insignificant whitespace and nothing else, with no identifier mangling or other rewrites, so the compacted `dist/` behaves exactly like a normal build. Strings, template literals, regex literals, and line breaks that automatic semicolon insertion depends on survive unchanged; in CSS, strings, `url(...)`, escapes, and whitespace that is a descendant combinator are kept; in HTML, tags and the contents of `<pre>`, `<textarea>`, `<script>` (including the `application/wizz-state` payload), and `<style>` are copied byte for byte. Authored API handlers under `dist/server/**` and [public files](#static-files) stay verbatim copies.
 
 A compact build writes no source maps and no `//# sourceMappingURL` comments (and removes maps an earlier readable build left in `dist/`): compaction moves every position a map describes, and a public production map hands out the original source. A normal `wizz build` keeps its maps, so debugging stays a rebuild away. A source the compactor cannot read safely — an unterminated string or comment in a `<script>` or `<wizz:style>` block, `App.css`, or `index.html` — fails the build with its file, line, and column instead of emitting corrupted output. With `--json` the envelope additionally carries `compact: true`.
 
@@ -142,6 +144,21 @@ A compact build writes no source maps and no `//# sourceMappingURL` comments (an
 wizz build --compact
 wizz build --adapter node --compact --json
 ```
+
+### Static files
+
+Put files that should be served as they are (a favicon, `robots.txt`, images, fonts) in a `public/` directory beside `index.html`. `wizz build` copies them into the `dist/` root byte for byte, nested paths included, so `public/favicon.svg` is served at `/favicon.svg` and `public/images/logo.png` at `/images/logo.png`. `--compact` copies them unchanged: they are your assets, not build output. `wizz init` writes a `public/favicon.svg` and links it from the shell.
+
+`wizz dev` serves `public/` straight from source, so an edit or a new file shows on the next request without a rebuild, and a public `.html` file gets the reload script. Deleting a public file does not remove the copy an earlier build left in `dist/`; delete `dist/` to drop it.
+
+Some paths are refused, and a refusal fails the build, naming the public file and the output path it would overwrite, with no public file copied:
+
+- `index.html`, `App.css`, `wizz.css`, `package.json`, and `server.mjs` at the root, which the build writes, and anything below those names (`public/index.html/x`);
+- `runtime`, `components`, `pages`, `api`, and `_wizz`, as a file or anything below them;
+- `server`, as a file or anything below it, because `/server/**` is never served;
+- a path a compiled module or source map uses (`App.js`, `widgets/Chart.hydrate.js`) or anything below it, a file where the build writes modules into a directory (`public/widgets` beside `src/widgets/Chart.wizz`), and a page route (`public/home` against `/home`). Files inside such a directory, and below a route path (`public/docs/logo.png` beside `/docs`), are fine.
+
+The comparison ignores case. An output directory that is, contains, or sits inside `public/` is refused too. Dotfiles and dot-directories (`.env`, `.DS_Store`, `.well-known/`) are never copied or served, and a symlink that resolves outside `public/`, or to a dot entry inside it, is skipped with a note. A project without an `index.html` shell copies no public files.
 
 ### Deploying with the node adapter
 
@@ -837,6 +854,7 @@ Hydratable modules export a second entry alongside `hydrateComponent`: **`hydrat
 
 - At build time, every server-renderable file additionally emits `<name>.server.js` and `<name>.hydrate.js` beside its client module — pages *and* their imported components, so the recursive rendering can resolve. The generated route manifest advertises both paths for **pages** (`serverModulePath`, `hydratableModulePath`). Eligibility is a build-time artifact: a file that fails the gate gets no server builds, its page keeps `null` manifest fields, and it is served exactly as before. Files that flip eligibility on rebuild are governed by the fresh manifest, never by leftover files from earlier builds.
 - When a document request matches a manifest route with a server module, the dev server renders it per request: `renderComponent()` HTML goes inside `#app` and the state script is emitted as its sibling, in the same document shell the SPA fallback uses. Route matching mirrors the client router exactly (exact pathname lookup, routes lowercased at build time), so ineligible routes and unknown assets behave byte-for-byte as they did before server rendering. Unmatched paths do too unless the project has a `src/Error.wizz`, which the manifest advertises in its `errorModule` export and the server renders with 404 ([The error page](#the-error-page)). Watch rebuilds rewrite both builds, and the server module is imported cache-busted by its file mtime, so a render can never be stale after an edit.
+- Files in `public/` are served from source before the `dist/` lookup, under the build's refusal rules ([Static files](#static-files)), so a public file can never shadow a compiled module, a route, or the shell.
 - The delivered document boots through the standard runtime entry. On the first render the router looks for `script[type="application/wizz-state"]` beside the mount point; when present and the route has a hydratable build, it imports `hydrateComponent` and adopts the markup (the regular client module is not loaded at all). If the state payload is unreadable, the route has no hydratable build, or adoption fails, the server markup is dropped (with its `<!--wizz:head-start-->…<!--wizz:head-end-->` run in the head) and the route mounts fresh — never a duplicate DOM or head. Client-side navigation and browser history always mount fresh.
 
 `scripts/ssr-demo.js` remains a standalone reference for application-owned delivery of the same recipe (for example from your own Node backend).

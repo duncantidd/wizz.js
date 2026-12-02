@@ -7,6 +7,12 @@ const { compile, compileServer } = require('./src/compiler');
 const { scopeCss, splitImportRules } = require('./src/compiler/analyzer/cssScanner');
 const { discoverApiRoutes, listJavaScriptFiles } = require('./scripts/apiRoutes');
 const { compactJs, validateJs, compactCss, compactHtml } = require('./src/compiler/compact');
+const {
+  collectBuildOwnedPaths,
+  findPublicDirectory,
+  listPublicFiles,
+  publicPathRefusal
+} = require('./scripts/publicFiles');
 
 // The extracted stylesheet's name must not collide with an author file, even
 // by case alone: `app.css` shared one file with the starter's `App.css` on
@@ -676,6 +682,96 @@ function emitRouteManifest(inputDirectory, outputDirectory, inputFiles, serverRe
   );
 }
 
+// Milestone 27 step 2: plans the copy of `public/` (beside the located
+// shell) before anything is written. Every file is checked against the
+// paths the build and the servers own; any refusal fails the build and no
+// public file is copied, so a partial set never ships.
+function planPublicFiles(inputDirectory, outputDirectory, inputFiles) {
+  const publicDirectory = findPublicDirectory(findDocumentShell(inputDirectory));
+  if (publicDirectory === null) return { publicDirectory, files: [], skipped: [], refusals: [] };
+  // `wizz build src public` (an output directory named public beside the
+  // shell) would make every later build re-read its own output as public
+  // files, and a public/ holding the sources would ship them. Either overlap
+  // is refused before any listing, as one counted failure.
+  const overlap = publicOverlap(publicDirectory, inputDirectory, outputDirectory);
+  if (overlap !== null) {
+    return { publicDirectory, files: [], skipped: [], refusals: [{ message: overlap }] };
+  }
+  const { files, skipped } = listPublicFiles(publicDirectory);
+  const owned = collectOwnedOutputPaths(inputDirectory, inputFiles);
+  const refusals = [];
+  for (const file of files) {
+    const reason = publicPathRefusal(file.relativePath, owned);
+    if (reason !== null) {
+      refusals.push({
+        message: `Public file ${path.join(publicDirectory, ...file.relativePath.split('/'))} collides with ${path.join(outputDirectory, ...file.relativePath.split('/'))}: ${reason}.`
+      });
+    }
+  }
+  return { publicDirectory, files, skipped, refusals };
+}
+
+// Canonical form of a path that may not exist yet: the real path of its
+// nearest existing ancestor plus the remaining segments, so a symlinked
+// output directory cannot hide an overlap.
+function canonicalPath(target) {
+  const resolved = path.resolve(target);
+  const rest = [];
+  let current = resolved;
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(current), ...rest);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      rest.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function isSameOrInside(child, parent) {
+  const relative = path.relative(parent, child);
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+function publicOverlap(publicDirectory, inputDirectory, outputDirectory) {
+  const publicPath = canonicalPath(publicDirectory);
+  const outputPath = canonicalPath(outputDirectory);
+  if (isSameOrInside(outputPath, publicPath) || isSameOrInside(publicPath, outputPath)) {
+    return `Public directory ${publicDirectory} overlaps the output directory ${outputDirectory}: public files are copied into the output, so neither may contain the other.`;
+  }
+  if (isSameOrInside(canonicalPath(inputDirectory), publicPath)) {
+    return `Public directory ${publicDirectory} contains the input directory ${inputDirectory}: its sources would ship as public files.`;
+  }
+  return null;
+}
+
+// Every module, map, and page route a build of these inputs owns, as
+// lowercased output-relative paths: what a public file may not shadow. The
+// dev server applies the same set per request, so a public file added
+// mid-session can never shadow a generated module either.
+function collectOwnedOutputPaths(inputDirectory, inputFiles = discoverWizzFiles(inputDirectory)) {
+  return collectBuildOwnedPaths(
+    inputFiles.map((inputPath) => toPosixPath(path.relative(inputDirectory, inputPath))),
+    inputFiles.map((inputPath) => getRoutePath(inputDirectory, inputPath)).filter(Boolean)
+  );
+}
+
+// Copies the planned public files byte for byte, under --compact too: they
+// are author assets, not build output. Relative paths come from directory
+// entries (no separators, no dot segments), so every write stays in dist/.
+function copyPublicFiles(outputDirectory, plan, logger = console) {
+  for (const { relativePath, reason } of plan.skipped) {
+    logger.log(`Note: skipped public/${relativePath}: ${reason}.`);
+  }
+  for (const { sourcePath, relativePath } of plan.files) {
+    const outputPath = path.join(outputDirectory, ...relativePath.split('/'));
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    fs.copyFileSync(sourcePath, outputPath);
+  }
+}
+
 // The error page is exactly `<input>/Error.wizz`, beside App.wizz. The match
 // is case-sensitive on every platform (the discovered name, not a filesystem
 // lookup), so `error.wizz` at the root is an ordinary component and
@@ -1269,6 +1365,20 @@ function buildProject(inputDirectory, outputDirectory, logger = console, options
     }
 
     const inputFiles = discoverWizzFiles(resolvedInputDirectory);
+    // Milestone 27 step 2: public files are checked before anything is
+    // written. A collision is a counted failure, like an API route collision,
+    // so the dev server's rebuild never throws; no public file is copied.
+    const publicPlan = planPublicFiles(resolvedInputDirectory, resolvedOutputDirectory, inputFiles);
+    if (publicPlan.refusals.length > 0) {
+      failedCount++;
+      for (const { message } of publicPlan.refusals) {
+        if (jsonMode) {
+          jsonDiagnostics.push({ code: null, severity: 'error', message, file: null, line: null, column: null });
+        } else {
+          logger.error(message);
+        }
+      }
+    }
     // Decided up front because it shapes every generated module: a page whose
     // shell links the extracted stylesheet gets its CSS exactly once, from
     // that stylesheet, on the client and server targets alike.
@@ -1393,6 +1503,7 @@ function buildProject(inputDirectory, outputDirectory, logger = console, options
     const componentStyles = extractComponentStyles(resolvedInputDirectory, compiledByInputPath);
     writeExtractedStyles(resolvedOutputDirectory, componentStyles, compact);
     copyDocumentShell(resolvedInputDirectory, resolvedOutputDirectory, componentStyles.length > 0, logger, compact);
+    if (publicPlan.refusals.length === 0) copyPublicFiles(resolvedOutputDirectory, publicPlan, logger);
 
     // The output directory holds ES modules and their assets, so pin the module
     // type beside the emitted artifacts: Node-side imports — the dev server's
@@ -1520,6 +1631,8 @@ module.exports = {
   emitRouteManifest,
   ERROR_PAGE_FILENAME,
   isErrorPagePath,
+  collectOwnedOutputPaths,
+  planPublicFiles,
   getRoutePath,
   validateRouteEntries,
   getOutputPath,

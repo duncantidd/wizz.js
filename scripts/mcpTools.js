@@ -37,10 +37,13 @@ const {
   BUILD_DIAGNOSTICS_FORMAT,
   buildProject,
   discoverWizzFiles,
+  collectOwnedOutputPaths,
+  findDocumentShell,
   getRoutePath,
   isErrorPagePath,
   KNOWN_ADAPTERS
 } = require('../build');
+const { findPublicDirectory, listPublicFiles, publicPathRefusal } = require('./publicFiles');
 const { discoverApiRoutes } = require('./apiRoutes');
 const { ToolExecutionError } = require('./mcpProtocol');
 
@@ -389,6 +392,28 @@ async function projectOverviewHandler(args, { root }) {
   } catch (error) {
     discoveryError = discoveryError ? `${discoveryError}; ${error.message}` : error.message;
   }
+  // Milestone 27 step 2: public/ beside the shell the build locates, with
+  // the files a build would copy, the entries it would skip, and the files it
+  // would refuse (any refusal fails the build). null when there is no such
+  // directory.
+  let publicFiles = null;
+  try {
+    const publicDirectory = findPublicDirectory(findDocumentShell(input.absolutePath));
+    if (publicDirectory && fs.existsSync(publicDirectory) && fs.statSync(publicDirectory).isDirectory()) {
+      const listing = listPublicFiles(publicDirectory);
+      const owned = collectOwnedOutputPaths(input.absolutePath);
+      publicFiles = {
+        directory: toPosixPath(path.relative(root, publicDirectory)),
+        files: listing.files.map((file) => file.relativePath),
+        skipped: listing.skipped.map((entry) => ({ file: entry.relativePath, reason: entry.reason })),
+        refused: listing.files
+          .map((file) => ({ file: file.relativePath, reason: publicPathRefusal(file.relativePath, owned) }))
+          .filter((entry) => entry.reason !== null)
+      };
+    }
+  } catch (error) {
+    discoveryError = discoveryError ? `${discoveryError}; ${error.message}` : error.message;
+  }
   const overview = {
     root,
     inputDirectory: input.relativePosix,
@@ -400,6 +425,7 @@ async function projectOverviewHandler(args, { root }) {
     components,
     apiRoutes,
     errorPage,
+    publicFiles,
     templateLimits: templateLimitsStructured(),
     ...(discoveryError ? { discoveryError } : {})
   };
@@ -409,6 +435,12 @@ async function projectOverviewHandler(args, { root }) {
     `Components: ${components.length} (${routed.length} routed: ${routed.map((component) => component.route).join(', ') || 'none'})`,
     `API routes: ${apiRoutes.map((route) => route.routePath).join(', ') || 'none'}`,
     `Error page: ${errorPage ? `${input.relativePosix}/${errorPage} (404 and 500 responses)` : 'none (unknown paths get the shell with 200)'}`,
+    `Public files: ${publicFiles
+      ? `${publicFiles.directory}/ (${publicFiles.files.length} file${publicFiles.files.length === 1 ? '' : 's'}${publicFiles.refused.length > 0
+        // Any refusal fails the build and copies no public file at all.
+        ? `; ${publicFiles.refused.length} refused, so the build fails and copies none: ${publicFiles.refused.map((entry) => entry.file).join(', ')}`
+        : ', copied to the dist root as is'})`
+      : 'none (add a public/ directory beside index.html)'}`,
     `Document shell (index.html): ${overview.documentShell ? 'present' : 'missing'}`,
     `dist/ build output: ${overview.distPresent ? 'present' : 'absent'}`,
     `Known adapters: ${overview.adapters.join(', ')}`,
@@ -855,6 +887,18 @@ and never carries error detail, which goes to the server log. The client
 router mounts the page for an unmatched path and when a route fails to load.
 A page whose server render throws still gets the shell with 200. Without
 Error.wizz, unknown paths get the shell with 200 and a bare "Not found".
+
+Static files: a public/ directory beside index.html is copied into the dist
+root byte for byte (also under --compact), so public/favicon.svg is served
+at /favicon.svg. wizz dev serves it from source, so edits show on the next
+request. Dotfiles and dot-directories are never copied or served, and a
+symlink leaving public/ or pointing at a dot entry is skipped with a note. A
+public path the build writes or reserves, as a file or a directory
+(index.html, App.css, wizz.css, package.json, server.mjs, runtime, components,
+pages, api, _wizz, server, a compiled module or map, a directory modules are
+written into, or a page route), fails the build, naming both paths, and no
+public file is copied. Deleting a public file does not remove its old copy
+from dist/; clean dist/ to drop it.
 
 Server API routes: place handlers below src/server/api/*.js. Each handler
 exports a function receiving a frozen request context and returns the

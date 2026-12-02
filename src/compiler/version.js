@@ -334,7 +334,11 @@
 // an unmatched page with 404 and the rendered page, and a top-level failure
 // with 500; the client router mounts or hydrates it for an unmatched path
 // and a failed route load. No parser or generated-module change, so syntax
-// and output hold: modules differ only in the version banner.
+// and output hold: modules differ only in the version banner. Milestone 27
+// ships as one release, so step 2 (the public/ directory: files beside the
+// document shell copied into the dist root byte for byte, served from
+// source by the dev server, collisions failing the build) stays on 1.31.0:
+// a build and CLI change with no parser or generated-module change.
 //
 // Bump rules: a breaking change to a contract bumps its major version and the
 // compiler's major version. Additive capabilities bump the affected minor

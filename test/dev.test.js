@@ -1810,3 +1810,133 @@ test('a delivered 404 error page hydrates with the router props without recreati
   component.destroy();
   assert.equal(target.childNodes.length, 0);
 });
+
+// Milestone 27 step 2: the public/ directory in the development server.
+function createPublicDevProject(t, publicFiles, sourceFiles = {}) {
+  const projectDirectory = createErrorPageProject(t, sourceFiles);
+  for (const [name, contents] of Object.entries(publicFiles)) {
+    writeFile(path.join(projectDirectory, 'public', ...name.split('/')), contents);
+  }
+  return projectDirectory;
+}
+
+test('public files are served from source, and an edit shows without a rebuild', async (t) => {
+  const projectDirectory = createPublicDevProject(t, {
+    'favicon.svg': '<svg/>',
+    'images/logo.svg': '<svg id="a"/>',
+    'robots.txt': 'User-agent: *\n'
+  });
+  const url = await startProject(t, projectDirectory);
+
+  const favicon = await fetch(`${url}/favicon.svg`);
+  assert.equal(favicon.status, 200);
+  assert.equal(favicon.headers.get('content-type'), 'image/svg+xml');
+  assert.equal(await favicon.text(), '<svg/>');
+  assert.equal(await (await fetch(`${url}/robots.txt`)).text(), 'User-agent: *\n');
+
+  // Edited and added files are read from public/ on each request.
+  writeFile(path.join(projectDirectory, 'public', 'images', 'logo.svg'), '<svg id="b"/>');
+  writeFile(path.join(projectDirectory, 'public', 'added.txt'), 'new');
+  assert.equal(await (await fetch(`${url}/images/logo.svg`)).text(), '<svg id="b"/>');
+  assert.equal(await (await fetch(`${url}/added.txt`)).text(), 'new');
+  // A URL-encoded name resolves to the same file.
+  assert.equal(await (await fetch(`${url}/%61dded.txt`)).text(), 'new');
+});
+
+test('a public .html file gets the reload script, other text files do not', async (t) => {
+  const projectDirectory = createPublicDevProject(t, {
+    'about/team.html': '<!doctype html><html><body><p>Team</p></body></html>',
+    'notes.txt': '</body>'
+  });
+  const url = await startProject(t, projectDirectory);
+  const page = await fetch(`${url}/about/team.html`);
+  assert.match(page.headers.get('content-type') || '', /text\/html/);
+  assert.equal(await page.text(), injectReloadScript('<!doctype html><html><body><p>Team</p></body></html>'));
+  assert.equal(await (await fetch(`${url}/notes.txt`)).text(), '</body>');
+});
+
+test('public dotfiles, encoded traversal, and public/server are never served', async (t) => {
+  const projectDirectory = createPublicDevProject(t, {
+    '.env': 'SECRET=1',
+    '.well-known/security.txt': 'Contact: x',
+    'server/notes.txt': 'private',
+    'ok.txt': 'ok'
+  });
+  writeFile(path.join(projectDirectory, 'outside.txt'), 'outside');
+  const url = await startProject(t, projectDirectory);
+
+  for (const requestPath of [
+    '/.env', '/%2eenv', '/.well-known/security.txt', '/server/notes.txt',
+    '/..%2foutside.txt', '/%2e%2e/outside.txt', '/ok.txt%00', '/..%5coutside.txt'
+  ]) {
+    const response = await fetch(url + requestPath);
+    const body = await response.text();
+    assert.doesNotMatch(body, /SECRET|Contact|private|outside/, requestPath);
+  }
+  assert.equal(await (await fetch(`${url}/ok.txt`)).text(), 'ok');
+});
+
+test('a public file never shadows a compiled module, a route, or the shell', async (t) => {
+  const projectDirectory = createPublicDevProject(t, {
+    'App.js': 'public shadow',
+    'home': 'public shadow',
+    'index.html': 'public shadow',
+    'runtime/main.js': 'public shadow'
+  }, { 'pages/home.wizz': '<main><p>Home route</p></main>' });
+  const logger = createLogger();
+  const url = await startProject(t, projectDirectory, logger);
+
+  // The build reports every collision and copies nothing.
+  assert.ok(logger.errors.some((message) => /Public file .*App\.js collides/.test(message)));
+  assert.equal(fs.existsSync(path.join(projectDirectory, 'dist', 'home')), false);
+
+  const moduleResponse = await fetch(`${url}/App.js`);
+  assert.doesNotMatch(await moduleResponse.text(), /public shadow/);
+  assert.match(await (await fetch(`${url}/home`)).text(), /Home route/);
+  assert.doesNotMatch(await (await fetch(`${url}/`)).text(), /public shadow/);
+  assert.doesNotMatch(await (await fetch(`${url}/runtime/main.js`)).text(), /public shadow/);
+});
+
+test('a public symlink escaping public/ is not served', async (t) => {
+  const projectDirectory = createPublicDevProject(t, { 'ok.txt': 'ok' });
+  writeFile(path.join(projectDirectory, 'secret.txt'), 'outside');
+  try {
+    fs.symlinkSync(path.join(projectDirectory, 'secret.txt'), path.join(projectDirectory, 'public', 'escape.txt'));
+  } catch (error) {
+    t.skip(`symlinks unavailable: ${error.code}`);
+    return;
+  }
+  const url = await startProject(t, projectDirectory);
+  const response = await fetch(`${url}/escape.txt`);
+  assert.equal(response.status, 404);
+  assert.doesNotMatch(await response.text(), /outside/);
+});
+
+test('without a public directory static serving is unchanged', async (t) => {
+  const projectDirectory = createPublicDevProject(t, {});
+  const url = await startProject(t, projectDirectory);
+  assert.equal((await fetch(`${url}/favicon.svg`)).status, 404);
+});
+
+test('a public file named api never shadows GET /api, and a dotfile symlink is not served', async (t) => {
+  const projectDirectory = createPublicDevProject(t, { 'api': 'public shadow', '.env': 'SECRET=1', 'ok.txt': 'ok' }, {
+    'server/api/index.js': 'export default function () { return { ok: true }; }\n'
+  });
+  let linked = true;
+  try {
+    fs.symlinkSync(path.join(projectDirectory, 'public', '.env'), path.join(projectDirectory, 'public', 'leak.txt'));
+  } catch {
+    linked = false;
+  }
+  const logger = createLogger();
+  const url = await startProject(t, projectDirectory, logger);
+  assert.ok(logger.errors.some((message) => /Public file .*api collides .*api\/ is reserved for server API routes/.test(message)));
+
+  const api = await fetch(`${url}/api`);
+  assert.equal(api.status, 200);
+  assert.deepEqual(await api.json(), { ok: true });
+  if (linked) {
+    const leak = await fetch(`${url}/leak.txt`);
+    assert.doesNotMatch(await leak.text(), /SECRET/);
+  }
+});
