@@ -60,3 +60,36 @@ test('throws when a recorded span no longer points at a persist marker', () => {
     /Persistent initializer span no longer points at a persist\(\) marker/
   );
 });
+
+test('rewrites many markers in one forward pass, in source order', () => {
+  // Issue #103: the rewrite is stitched in one pass instead of splicing the
+  // whole script per marker. Declarations arrive in any order.
+  const lines = Array.from({ length: 300 }, (_, index) => `let p${index} = persist('k${index}', ${index});`);
+  const rawScript = lines.join('\n');
+  const declarations = scanState(rawScript).reverse();
+  const server = rewritePersistInitializers(rawScript, declarations, serverReplacement);
+  assert.equal(server, lines.map((_, index) => `let p${index} = (${index});`).join('\n'));
+});
+
+test('drift is reported for the last span first, as the back-to-front splice did', () => {
+  const rawScript = "let a = persist('a', 1);\nlet b = persist('b', 2);";
+  const declarations = scanState(rawScript);
+  // Both spans drift; the message quotes the later one.
+  assert.throws(
+    () => rewritePersistInitializers('x'.repeat(10) + '\n' + 'y'.repeat(40), declarations, serverReplacement),
+    (error) => error.code === 'WIZZ-G024' && error.message.includes('"yyy')
+  );
+});
+
+test('overlapping spans are drift, never a silent splice', () => {
+  // Valid scans never produce them (a nested marker is WIZZ-P051); a
+  // compiler bug that did would otherwise splice text twice.
+  const rawScript = "let a = persist('a', persist('b', 1));";
+  const outer = { isPersistent: true, storageKey: 'a', defaultValue: '0', initialValueStart: 8, initialValueEnd: 37 };
+  const inner = { isPersistent: true, storageKey: 'b', defaultValue: '1', initialValueStart: 21, initialValueEnd: 36 };
+  assert.equal(rawScript.slice(inner.initialValueStart, inner.initialValueEnd), "persist('b', 1)");
+  assert.throws(
+    () => rewritePersistInitializers(rawScript, [outer, inner], serverReplacement),
+    (error) => error.code === 'WIZZ-G024'
+  );
+});

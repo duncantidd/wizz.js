@@ -355,9 +355,12 @@
 //
 // compiler 1.31.1 / syntax 1.10.1 / output 1.18.0: two parser fixes in one
 // patch release.
-//   - Issue #103: compile time is linear in script size. The state scan and
-//     the assignment interceptor each did a full pass over the script per
-//     match. Declarations, diagnostics, and generated code are unchanged.
+//   - Issue #103: compile time is linear in script size. The state scan
+//     (its lexical walk, initializer-end walks, and declaration regex), the
+//     assignment interceptor's splice and declared-name scans, the reserved
+//     name check, and the persist-initializer splice each did up to a full
+//     pass over the script per match. Declarations, diagnostics, and
+//     generated code are unchanged.
 //   - Issue #128: only real `.wizz` import statements are lifted. An
 //     import-shaped line inside a string, template literal, or comment
 //     stays in the script instead of becoming a real import in the module.

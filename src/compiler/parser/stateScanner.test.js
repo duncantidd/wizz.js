@@ -538,3 +538,54 @@ test('the state scan is linear in script size', () => {
 	const ratio = fastest(large) / Math.max(fastest(small), 0.5);
 	assert.ok(ratio < 8, `4× the declarations took ${ratio.toFixed(1)}× the time`);
 });
+
+test('the state scan is linear for semicolon-free declaration shapes', () => {
+	// Review follow-up to issue #103. Each shape below leaves no top-level
+	// `;` after a declaration, so every initializer walk ran to the end of
+	// the script (or, with no `;` at all, the declaration regex did): still
+	// quadratic after the first fix. The trailing `let ready = true;` makes
+	// the walks end at a distant semicolon instead of the end of the script.
+	const shapes = {
+		'arrow handlers': (index) => `const f${index} = () => { count += 1; }`,
+		'arrow handlers with a trailing semicolon': (index) => `const f${index} = () => { count += 1; }`,
+		'string semicolons': (index) => `const a${index} = "&amp;"`,
+		'no semicolons at all': (index) => `let v${index} = ${index}`
+	};
+	const fastest = (script) => {
+		let best = Infinity;
+		for (let run = 0; run < 5; run += 1) {
+			const start = performance.now();
+			scanState(script);
+			best = Math.min(best, performance.now() - start);
+		}
+		return best;
+	};
+	for (const [name, line] of Object.entries(shapes)) {
+		const tail = name.endsWith('trailing semicolon') ? '\nlet ready = true;' : '';
+		const scriptOf = (count) => 'let count = 0\n' + Array.from({ length: count }, (_, index) => line(index)).join('\n') + tail;
+		const small = scriptOf(2000);
+		const large = scriptOf(8000);
+		fastest(small);
+		const ratio = fastest(large) / Math.max(fastest(small), 0.5);
+		assert.ok(ratio < 8, `${name}: 4× the declarations took ${ratio.toFixed(1)}× the time`);
+	}
+});
+
+test('semicolon-free declarations keep their historical initializer text', () => {
+	// The shared walk must report exactly what a walk of its own would: with
+	// no `;` after them, initializers end at the regex's first raw `;`, or,
+	// when a top-level `;` follows later, at that distant `;`.
+	const declarations = scanState([
+		'const f = () => { count += 1; }',
+		'const g = () => { count += 2; }',
+		'let ready = true;'
+	].join('\n'));
+	assert.deepEqual(declarations.map(declaration => [declaration.name, declaration.initialValue]), [
+		['f', '() => { count += 1; }\nconst g = () => { count += 2; }\nlet ready = true'],
+		['g', '() => { count += 2; }\nlet ready = true'],
+		['ready', 'true']
+	]);
+	const unterminated = scanState('const f = () => { count += 1; }\nconst g = () => { count += 2; }');
+	assert.deepEqual(unterminated.map(declaration => declaration.initialValue), ['() => { count += 1', '() => { count += 2']);
+	assert.deepEqual(scanState('let a = 1\nlet b = 2').map(declaration => declaration.name), []);
+});

@@ -595,3 +595,36 @@ test('compile time is linear in script size', (t) => {
   assert.ok(ratio < 8, `4× the handlers took ${ratio.toFixed(1)}× the time (${smallDuration.toFixed(0)} ms -> ${largeDuration.toFixed(0)} ms)`);
   t.diagnostic(`1,000 handlers: ${smallDuration.toFixed(0)} ms; 4,000 handlers: ${largeDuration.toFixed(0)} ms (${ratio.toFixed(1)}×)`);
 });
+
+// Review follow-up to issue #103: semicolon-free scripts hit three more
+// per-declaration scans to the end of the script (the state scan's
+// initializer walk and declaration regex, and the interceptor's and
+// reserved-name check's declared-name collection). 2,000 arrow handlers
+// took about 2 s to compile.
+test('compile time is linear for semicolon-free scripts', (t) => {
+  const shapes = {
+    'arrow handlers': (index) => `const f${index} = () => { count += 1; }`,
+    'string semicolons': (index) => `const a${index} = "&amp;"`,
+    'no semicolons': (index) => `let v${index} = ${index}`
+  };
+  const fastest = (source) => {
+    let best = Infinity;
+    for (let run = 0; run < 3; run += 1) {
+      const start = performance.now();
+      compile(source);
+      best = Math.min(best, performance.now() - start);
+    }
+    return best;
+  };
+  for (const [name, line] of Object.entries(shapes)) {
+    const sourceOf = (count) => `<p>{count}</p>\n<script>\nlet count = 0\n${Array.from({ length: count }, (_, index) => line(index)).join('\n')}\n</script>`;
+    const small = sourceOf(1000);
+    const large = sourceOf(4000);
+    compile(small); // Warm up.
+    const smallDuration = fastest(small);
+    const largeDuration = fastest(large);
+    const ratio = largeDuration / Math.max(smallDuration, 1);
+    assert.ok(ratio < 8, `${name}: 4× the lines took ${ratio.toFixed(1)}× the time (${smallDuration.toFixed(0)} ms -> ${largeDuration.toFixed(0)} ms)`);
+    t.diagnostic(`${name}: 1,000 lines ${smallDuration.toFixed(0)} ms; 4,000 lines ${largeDuration.toFixed(0)} ms (${ratio.toFixed(1)}×)`);
+  }
+});

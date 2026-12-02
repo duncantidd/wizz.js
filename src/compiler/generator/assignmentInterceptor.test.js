@@ -56,6 +56,35 @@ test('instruments a thousand statements without dropping or reordering any', () 
   });
 });
 
+test('a shared declared-names memo returns exactly what independent scans return', () => {
+  // Review follow-up to issue #103: semicolon-free declarations made every
+  // scan run to the end of the script. Scans now share a memo per token
+  // stream. Names and binding indices must match unshared scans for every
+  // keyword, including a later top-level comma that reopens a pattern and a
+  // destructuring default whose names are reads, not bindings.
+  const { collectDeclaredNames } = require('./assignmentInterceptor');
+  const { tokenizeScript } = require('../scriptLexer.js');
+  const script = [
+    'const f = () => { count += 1; }',
+    'let { a, b = fallback } = source',
+    'const g = () => { let inner = 1 }',
+    'var x = 1, y = 2',
+    'const [m, n] = pair',
+    'let tail = 0;',
+    'const h = () => {}'
+  ].join('\n');
+  const tokens = tokenizeScript(script);
+  const memo = new Map();
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (!['let', 'const', 'var'].includes(tokens[index].value)) continue;
+    const shared = collectDeclaredNames(tokens, index, memo);
+    const alone = collectDeclaredNames(tokens, index);
+    assert.deepEqual(shared.names, alone.names, `names for keyword at token ${index}`);
+    assert.deepEqual(shared.indices, alone.indices, `indices for keyword at token ${index}`);
+  }
+  assert.ok(memo.size > 0, 'the memo recorded shared points');
+});
+
 test('ignores initial let declarations', () => {
   const input = `let count = 0;`;
   assert.equal(interceptAssignments(input, ['count']), input);

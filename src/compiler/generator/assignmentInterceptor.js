@@ -325,13 +325,28 @@ const DECLARATION_KEYWORDS = new Set(['let', 'const', 'var']);
  * declarators, stopping at the statement's terminating `;` or a for-loop
  * `of`/`in` keyword. Initializer expressions are skipped so their identifiers
  * are never mistaken for bindings.
+ *
+ * Callers that collect for every declaration keyword of one token stream
+ * pass one shared `memo` (an empty `Map` per token stream). Without one, a script
+ * of semicolon-free declarations (`const f = () => { … }` per line) made
+ * every call scan to the end of the script: quadratic (issue #103). Once a
+ * scan stands at depth 0 in an initializer, what follows depends only on the
+ * token index (a destructuring default never outlives its pattern, so
+ * `defaultDepth` is null there). Each scan records those indices with its
+ * own result, and a later scan that reaches one appends the recorded rest
+ * and stops. The returned names and indices are identical with or without
+ * the memo; `endIndex` is the recorded scan's stopping point.
+ * @param {Array<Object>} tokens - Tokens from tokenizeScript().
+ * @param {number} keywordIndex - Index of the `let`/`const`/`var` token.
+ * @param {Map<number, Object>} [memo] - Shared per token stream.
  * @returns {{ names: string[], indices: number[], endIndex: number }} The
  *   declared names, the token index of each, and the token index where
  *   scanning stopped.
  */
-function collectDeclaredNames(tokens, keywordIndex) {
+function collectDeclaredNames(tokens, keywordIndex, memo) {
   const names = [];
   const indices = [];
+  const pending = [];
   let phase = 'pattern';
   let depth = 0;
   // Depth of a destructuring default (`{ a = fallback }`), which reads names
@@ -339,7 +354,25 @@ function collectDeclaredNames(tokens, keywordIndex) {
   let defaultDepth = null;
   let index = keywordIndex + 1;
 
+  const settle = (endIndex) => {
+    // The rest of this scan from each recorded index is a suffix of its
+    // result, stored by reference and copied only when a later scan uses it.
+    for (const entry of pending) memo.set(entry.index, { names, indices, from: entry.from, endIndex });
+    return { names, indices, endIndex };
+  };
+
   while (index < tokens.length) {
+    if (memo && depth === 0 && phase === 'initializer') {
+      const known = memo.get(index);
+      if (known !== undefined) {
+        for (let at = known.from; at < known.names.length; at += 1) {
+          names.push(known.names[at]);
+          indices.push(known.indices[at]);
+        }
+        return settle(known.endIndex);
+      }
+      pending.push({ index, from: names.length });
+    }
     const token = tokens[index];
     if (token.type === 'comment') { index += 1; continue; }
 
@@ -378,7 +411,7 @@ function collectDeclaredNames(tokens, keywordIndex) {
     index += 1;
   }
 
-  return { names, indices, endIndex: index };
+  return settle(index);
 }
 
 /**
@@ -453,6 +486,8 @@ function collectDeclaredNames(tokens, keywordIndex) {
  */
 function scanReactiveMutations(rawScript, reactiveNames, skipped = null, methodCalls = null) {
   const tokens = tokenizeScript(rawScript);
+  // One memo per token stream: declarations share their scans (issue #103).
+  const declaredNamesMemo = new Map();
   const templatePairs = matchTemplateTokens(tokens);
   const mutations = [];
   const contexts = [{ type: 'top' }];
@@ -742,7 +777,7 @@ function scanReactiveMutations(rawScript, reactiveNames, skipped = null, methodC
         // declarations are the reactive state itself and never shadow.
         if (DECLARATION_KEYWORDS.has(token.value)
           && !isPunctuator(tokens[previousSignificantIndex(tokens, index - 1)], '.')) {
-          const { names, indices } = collectDeclaredNames(tokens, index);
+          const { names, indices } = collectDeclaredNames(tokens, index, declaredNamesMemo);
           if (skipped) for (const bindingIndex of indices) bindingIndices.add(bindingIndex);
           if (names.length > 0) {
             const contextType = topContext().type;

@@ -31,7 +31,12 @@ function scanState(scriptContent) {
   // forward pass (issue #103: a fresh walk from offset 0 per match made the
   // scan quadratic in script size).
   let walker = createLexicalWalker(scriptContent);
-  while ((match = variableRegex.exec(scriptContent)) !== null) {
+  // Every variable match ends at a `;`, so text after the script's last
+  // semicolon can never be part of one. Without this bound, each `let`/`const`
+  // in a semicolon-free tail made the lazy `[\s\S]*?;` scan to the end of the
+  // script before failing: quadratic in the tail. Same matches, same offsets.
+  const variableSubject = scriptContent.slice(0, scriptContent.lastIndexOf(';') + 1);
+  while ((match = variableRegex.exec(variableSubject)) !== null) {
     // The regexes run over raw text, so a declaration-shaped string inside a
     // string literal, template literal, comment, or regex pattern would be
     // read as real state — and the generators would then emit machinery that
@@ -58,6 +63,11 @@ function scanState(scriptContent) {
   const authorDefinesPersist = variableMatches.some(candidate => candidate[2] === 'persist')
     || functionMatches.some(candidate => candidate[1] === 'persist');
 
+  // Shared across every findInitializerEnd() call of this scan, so walks that
+  // reach the same point answer from one another instead of each rewalking
+  // the rest of the script (see createInitializerEndCache).
+  const endCache = createInitializerEndCache();
+
   // 1. Scan for Variables (State and Constants)
   for (let matchIndex = 0; matchIndex < variableMatches.length; matchIndex += 1) {
     match = variableMatches[matchIndex];
@@ -72,7 +82,7 @@ function scanState(scriptContent) {
     // markers out by this span, so it is recorded only when one is present;
     // declaration nodes for plain state stay exactly as they were.
     const initializerStart = match.index + match[0].length - match[3].length - 1;
-    let initializerEnd = findInitializerEnd(scriptContent, initializerStart);
+    let initializerEnd = findInitializerEnd(scriptContent, initializerStart, endCache);
     if (initializerEnd === -1) {
       // No statement-terminating semicolon exists in code context (the
       // only semicolon sits inside unbalanced brackets, or the script ends
@@ -555,18 +565,43 @@ function modesAreTextual(modes) {
  * the caller passes a start whose preceding token is '=', so a leading `/`
  * opens a regex literal.
  *
+ * With a cache (one per scan, from createInitializerEndCache), the walk
+ * stops as soon as it reaches a point another walk of the same scan already
+ * resolved, and records the points it resolves itself. The result is
+ * identical with or without the cache.
+ *
  * @param {string} source - The full script text.
  * @param {number} start - Offset of the initializer's first character.
+ * @param {{ results: Int32Array|null }} [cache] - Shared resolved points.
  * @returns {number} Offset of the terminating semicolon, or -1 when the
  *   script ends without one (parity with the plain-text scan, which also
  *   required a semicolon).
  */
-function findInitializerEnd(source, start) {
+function findInitializerEnd(source, start, cache) {
   const modes = [];
   let regexInClass = false;
   let previous = '='; // An initializer follows '=', so a leading '/' is a regex.
   let i = start;
+  let results = null;
+  const pending = [];
+  if (cache) {
+    if (cache.results === null) cache.results = new Int32Array(2 * (source.length + 1));
+    results = cache.results;
+  }
+  const settle = (end) => {
+    for (const key of pending) results[key] = end + 2;
+    return end;
+  };
   while (i < source.length) {
+    if (results !== null && modes.length === 0) {
+      // With no mode open, the rest of the walk depends only on the
+      // position and on whether `previous` continues an expression, so that
+      // pair keys the shared result.
+      const key = 2 * i + (CONTINUES_EXPRESSION.test(previous) ? 1 : 0);
+      const known = results[key];
+      if (known !== 0) return settle(known - 2);
+      pending.push(key);
+    }
     const character = source[i];
     const mode = modes.length > 0 ? modes[modes.length - 1] : null;
     if (mode === 'line') {
@@ -668,11 +703,41 @@ function findInitializerEnd(source, start) {
       i += 1;
       continue;
     }
-    if (character === ';' && modes.length === 0) return i;
+    if (character === ';' && modes.length === 0) return settle(i);
     if (!isWhitespace(character)) previous = character;
     i += 1;
   }
-  return -1;
+  return settle(-1);
+}
+
+// The previous-significant-character test both lexical walks use to decide
+// whether a `/` is division (it continues an expression) or opens a regex.
+const CONTINUES_EXPRESSION = /[A-Za-z0-9_$)\]}'"`./]/;
+
+/**
+ * Creates the shared state for one scan's findInitializerEnd() calls.
+ *
+ * Every variable match starts its own walk to the terminating semicolon. In
+ * a script of semicolon-free handlers (`const f = () => { … }` per line), no
+ * top-level `;` follows, so every walk used to run to the end of the script:
+ * quadratic again after issue #103's first fix.
+ *
+ * The walks resynchronize, which makes them shareable. A walk that pops a
+ * closer with no mode open stays at no mode open, so once any walk stands at
+ * offset `i` with no mode open, what follows depends only on `i` and on
+ * whether `previous` continues an expression (the only thing `previous` is
+ * ever used for). Each walk records every such (offset, flag) pair it passes
+ * through, and the answer it finds; a later walk that reaches a recorded pair
+ * stops there with that answer. Pairs are recorded once, so all walks
+ * together cost about the script's length plus each initializer's own span.
+ *
+ * Results are stored as `end + 2` in a typed array (0 means unknown, 1 means
+ * no semicolon, -1), allocated on first use: 8 bytes per script character.
+ *
+ * @returns {{ results: Int32Array|null }}
+ */
+function createInitializerEndCache() {
+  return { results: null };
 }
 
 const ESCAPE_MAP = new Map([
