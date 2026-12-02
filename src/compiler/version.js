@@ -327,12 +327,21 @@
 // the new root structure. Templates with an element root are byte-identical
 // apart from the version banner.
 //
+// compiler 1.31.0 / syntax 1.10.0 / output 1.17.0: milestone 27 step 1, the
+// author error page. `src/Error.wizz` is a new project file convention: it
+// never gets a route, and the route manifest (runtime/routes.js) gains an
+// additive `errorModule` export. The dev server and the node adapter answer
+// an unmatched page with 404 and the rendered page, and a top-level failure
+// with 500; the client router mounts or hydrates it for an unmatched path
+// and a failed route load. No parser or generated-module change, so syntax
+// and output hold: modules differ only in the version banner.
+//
 // Bump rules: a breaking change to a contract bumps its major version and the
 // compiler's major version. Additive capabilities bump the affected minor
 // version. Fixes bump patch versions. The contract test in version.test.js
 // pins the current values so a bump can only happen deliberately.
 const VERSIONS = Object.freeze({
-  compiler: '1.30.0',
+  compiler: '1.31.0',
   syntax: '1.10.0',
   output: '1.17.0'
 });

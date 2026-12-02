@@ -107,12 +107,22 @@ function buildApplication(inputDirectory, outputDirectory, projectDirectory, log
 // document request keeps route eligibility in lockstep with the build that
 // produced it: after a watch rebuild the new manifest is served immediately
 // and the previous build's server modules can never be rendered again.
-function readRouteTable(outputDirectory) {
+// Milestone 27 appends `export const errorModule = <JSON>;` after the page
+// array, so the array is searched for only before that export.
+const ERROR_MODULE_EXPORT = 'export const errorModule =';
+
+function readManifestSource(outputDirectory) {
   const manifestPath = path.join(path.resolve(outputDirectory), 'runtime', 'routes.js');
   if (!fs.existsSync(manifestPath)) return null;
+  return fs.readFileSync(manifestPath, 'utf8');
+}
 
+function readRouteTable(outputDirectory) {
   try {
-    const manifestSource = fs.readFileSync(manifestPath, 'utf8');
+    const fullSource = readManifestSource(outputDirectory);
+    if (fullSource === null) return null;
+    const errorExportIndex = fullSource.indexOf(ERROR_MODULE_EXPORT);
+    const manifestSource = errorExportIndex === -1 ? fullSource : fullSource.slice(0, errorExportIndex);
     const arrayStart = manifestSource.indexOf('[');
     const arrayEnd = manifestSource.lastIndexOf(']');
     if (arrayStart === -1 || arrayEnd <= arrayStart) return null;
@@ -137,6 +147,30 @@ function readRouteTable(outputDirectory) {
       });
     }
     return routeTable;
+  } catch {
+    return null;
+  }
+}
+
+// The author error page entry from the same manifest, read per request like
+// the route table: `{ serverModulePath }` (absolute, or null when the page is
+// not server-renderable), or null when the project has no `src/Error.wizz`,
+// the manifest predates the error page, or it cannot be read.
+function readErrorEntry(outputDirectory) {
+  try {
+    const source = readManifestSource(outputDirectory);
+    if (source === null) return null;
+    const exportIndex = source.indexOf(ERROR_MODULE_EXPORT);
+    if (exportIndex === -1) return null;
+    const jsonSource = source.slice(exportIndex + ERROR_MODULE_EXPORT.length).trim().replace(/;\s*$/, '');
+    const errorModule = JSON.parse(jsonSource);
+    if (!errorModule || typeof errorModule !== 'object') return null;
+    const runtimeDirectory = path.join(path.resolve(outputDirectory), 'runtime');
+    return {
+      serverModulePath: typeof errorModule.serverModulePath === 'string'
+        ? path.resolve(runtimeDirectory, errorModule.serverModulePath)
+        : null
+    };
   } catch {
     return null;
   }
@@ -174,12 +208,71 @@ function sendDocumentShell(indexPath, response) {
 }
 
 async function renderServerRoute(routeEntry, indexPath, response) {
+  const document = await renderServerDocument(routeEntry.serverModulePath, indexPath, {});
+  response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  response.end(document);
+}
+
+// The error page's props: a fixed text per status, never the failure's
+// detail (the API 500 rule). The node adapter host and the client router use
+// the same table, so hydration matches the delivered markup.
+const ERROR_PAGE_MESSAGES = Object.freeze({ 404: 'Page not found', 500: 'Something went wrong' });
+
+async function renderErrorDocument(errorEntry, indexPath, status) {
+  if (!errorEntry || !errorEntry.serverModulePath) return null;
+  return renderServerDocument(errorEntry.serverModulePath, indexPath, { status, message: ERROR_PAGE_MESSAGES[status] });
+}
+
+// An extensionless path no page route claims: the shell with 200 when the
+// project has no error page (unchanged), otherwise 404 with the rendered
+// error page, or with the shell when the page is not server-renderable or its
+// render throws, so the client router still mounts it.
+async function sendNotFoundPage(errorEntry, indexPath, response, logger) {
+  if (!errorEntry) {
+    sendDocumentShell(indexPath, response);
+    return;
+  }
+  let document = null;
+  try {
+    document = await renderErrorDocument(errorEntry, indexPath, 404);
+  } catch (error) {
+    logger.error(`Error page failed to render (404): ${error.message}`);
+  }
+  if (document === null) document = injectReloadScript(fs.readFileSync(indexPath, 'utf8'));
+  response.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+  response.end(document);
+}
+
+// A request that failed outright. The caller logged the detail. The answer is
+// the error page with 500, or the fixed plain text when there is none or it
+// fails too; the error page is never tried twice.
+async function sendServerErrorPage(errorEntry, indexPath, response, logger) {
+  let document = null;
+  try {
+    document = await renderErrorDocument(errorEntry, indexPath, 500);
+  } catch (error) {
+    logger.error(`Error page failed to render (500): ${error.message}`);
+  }
+  if (response.headersSent) {
+    response.destroy();
+    return;
+  }
+  if (document === null) {
+    response.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+    response.end('Internal server error');
+    return;
+  }
+  response.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+  response.end(document);
+}
+
+async function renderServerDocument(serverModulePath, indexPath, props) {
   // Cache-bust by file mtime: a rebuild rewrites the server module, so the
   // new mtime forms a fresh module URL and the in-process ESM cache can
   // never deliver a stale render after an edit.
-  const { mtimeMs } = fs.statSync(routeEntry.serverModulePath);
-  const serverModule = await import(`${pathToFileURL(routeEntry.serverModulePath).href}?v=${mtimeMs}`);
-  const { html, state, head } = serverModule.renderComponent();
+  const { mtimeMs } = fs.statSync(serverModulePath);
+  const serverModule = await import(`${pathToFileURL(serverModulePath).href}?v=${mtimeMs}`);
+  const { html, state, head } = serverModule.renderComponent(props);
   const stateScript = serverModule.serializeInitialState(state);
   const shell = fs.readFileSync(indexPath, 'utf8');
   const mountPoint = '<div id="app"></div>';
@@ -204,8 +297,7 @@ async function renderServerRoute(routeEntry, indexPath, response) {
     .replace(mountPoint, () => `<div id="app">${html}</div>\n  ${stateScript}`)
     .replace('</head>', () => `${headRun}</head>`);
 
-  response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  response.end(injectReloadScript(document));
+  return injectReloadScript(document);
 }
 
 // Milestone 21: `/api/**` requests resolve against `src/server/api/**`
@@ -317,8 +409,30 @@ function createRequestHandler(outputDirectory, options = {}) {
   const logger = options.logger || console;
   const apiDirectory = options.apiDirectory || null;
   const reloadClients = options.reloadClients || null;
+  const getErrorEntry = options.getErrorEntry || (() => readErrorEntry(resolvedOutputDirectory));
 
+  // Milestone 27: a request that fails outright answers 500 with the error
+  // page (or the plain text when there is none) instead of an uncaught throw.
+  // The detail goes to the log only.
   return (request, response) => {
+    try {
+      handleRequest(request, response);
+    } catch (error) {
+      logger.error(`Request failed for ${request.url}: ${error.message}`);
+      let errorEntry = null;
+      try {
+        errorEntry = getErrorEntry();
+      } catch (entryError) {
+        logger.error(`Error page lookup failed: ${entryError.message}`);
+      }
+      sendServerErrorPage(errorEntry, indexPath, response, logger).catch((secondError) => {
+        logger.error(`Error page failed (500): ${secondError.message}`);
+        response.destroy();
+      });
+    }
+  };
+
+  function handleRequest(request, response) {
     let requestPath;
     let url;
     try {
@@ -438,8 +552,23 @@ function createRequestHandler(outputDirectory, options = {}) {
       return;
     }
 
-    sendDocumentShell(indexPath, response);
-  };
+    // A registered route that is not server-renderable keeps the shell with
+    // 200; only a path no route claims can be a 404.
+    if (routeEntry) {
+      sendDocumentShell(indexPath, response);
+      return;
+    }
+
+    const errorEntry = getErrorEntry();
+    sendNotFoundPage(errorEntry, indexPath, response, logger).catch((error) => {
+      logger.error(`Not-found response failed for ${requestPath}: ${error.message}`);
+      if (!response.headersSent) {
+        sendServerErrorPage(null, indexPath, response, logger).catch(() => response.destroy());
+      } else {
+        response.destroy();
+      }
+    });
+  }
 }
 
 function createSourceSnapshot(inputDirectory) {
@@ -637,6 +766,7 @@ module.exports = {
   createRequestHandler,
   createSourceSnapshot,
   injectReloadScript,
+  readErrorEntry,
   readRouteTable,
   resolveBindHost,
   startDevelopmentServer,
