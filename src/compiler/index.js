@@ -36,6 +36,12 @@ const { collectUntrackedWarnings } = require('./generator/untrackedWarnings.js')
  *   `<style>`. Markup keeps its `data-wizz-s` scope attributes. Every module
  *   of a page must agree on this flag: server delivery and hydration adoption
  *   share the style run.
+ * @param {boolean} [options.quietConsole] - When true (`wizz build --compact`),
+ *   the generated module carries no `[wizz]` development warnings (the
+ *   duplicate-`<title>` and hydration-mismatch `console.warn`) and no
+ *   `data-wizz-loc` source locations, which only those warnings read. The
+ *   behavior they report is unchanged. Every module of a page should agree
+ *   on this flag, like `extractedStyles`.
  * @param {string} [options.diagnostics] - Set to `'collect'` to receive a
  *   structured diagnostic instead of a thrown error: a failed compile
  *   returns `{ diagnostics: [record] }`, and a successful compile adds
@@ -64,7 +70,8 @@ function compile(source, options = {}) {
     componentIneligibilityReasons: optionObject.componentIneligibilityReasons,
     // Forwarded for generated diagnostics (head locations), not the gate.
     filePath,
-    extractedStyles: optionObject.extractedStyles === true
+    extractedStyles: optionObject.extractedStyles === true,
+    quietConsole: optionObject.quietConsole === true
   };
 
   try {
@@ -123,6 +130,12 @@ function compile(source, options = {}) {
  *   `<style>`. Markup keeps its `data-wizz-s` scope attributes. Every module
  *   of a page must agree on this flag: server delivery and hydration adoption
  *   share the style run.
+ * @param {boolean} [options.quietConsole] - When true (`wizz build --compact`),
+ *   the generated module carries no `[wizz]` development warnings (the
+ *   duplicate-`<title>` and hydration-mismatch `console.warn`) and no
+ *   `data-wizz-loc` source locations, which only those warnings read. The
+ *   behavior they report is unchanged. Every module of a page should agree
+ *   on this flag, like `extractedStyles`.
  * @param {string} [options.diagnostics] - Set to `'collect'` to receive a
  *   structured diagnostic instead of a thrown error, exactly as with
  *   `compile()`: a failed compile returns `{ diagnostics: [record] }`, and
@@ -142,6 +155,7 @@ function compileServer(source, options = {}) {
     // Forwarded for generated diagnostics (head locations), not the gate.
     filePath,
     extractedStyles: optionObject.extractedStyles === true,
+    quietConsole: optionObject.quietConsole === true,
     // Decorates child `.server.js` import specifiers so a development
     // server's in-process module cache re-evaluates the child graph after a
     // rebuild (empty for production builds, which emit clean specifiers).

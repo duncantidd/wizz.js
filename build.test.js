@@ -14,6 +14,7 @@ const {
   discoverWizzFiles,
   getOutputPath,
   getRoutePath,
+  isErrorPagePath,
   validateRouteEntries,
   main,
   NODE_ADAPTER_HOST_FILENAME,
@@ -369,6 +370,7 @@ test('builds nested components into missing output directories', (t) => {
       '    "hydratableModulePath": "../pages/Home.hydrate.js"',
       '  }',
       '];',
+      'export const errorModule = null;',
       ''
     ].join('\n')
   );
@@ -401,6 +403,7 @@ test('emits the App root route when the project has no pages directory', (t) => 
       '    "hydratableModulePath": "../App.hydrate.js"',
       '  }',
       '];',
+      'export const errorModule = null;',
       ''
     ].join('\n')
   );
@@ -451,6 +454,7 @@ test('keeps pages whose imported component fails the gate client-only, chaining 
       '    "hydratableModulePath": null',
       '  }',
       '];',
+      'export const errorModule = null;',
       ''
     ].join('\n')
   );
@@ -573,6 +577,7 @@ test('vouches an eligible import graph so a component-importing page server-rend
       '    "hydratableModulePath": "../pages/Static.hydrate.js"',
       '  }',
       '];',
+      'export const errorModule = null;',
       ''
     ].join('\n')
   );
@@ -1350,9 +1355,9 @@ function reserveFreePort() {
 
 // Spawns `node dist/server.mjs` on a reserved free port and resolves once the
 // host's listen line appears on stdout; rejects if the host exits first.
-function startAdapterHost(t, distDirectory, extraEnv = {}) {
+function startAdapterHost(t, distDirectory, extraEnv = {}, nodeArgs = []) {
   return reserveFreePort().then((port) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(distDirectory, NODE_ADAPTER_HOST_FILENAME)], {
+    const child = spawn(process.execPath, [...nodeArgs, path.join(distDirectory, NODE_ADAPTER_HOST_FILENAME)], {
       env: { ...process.env, PORT: String(port), ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -1448,13 +1453,18 @@ test('the node adapter host serves the built project standalone', async (t) => {
     assert.equal(apiMiss.status, 404);
     assert.match(apiMiss.headers.get('content-type') || '', /application\/json/);
 
-    // Unknown extensionless paths fall back to the shell (no state script —
-    // the shell mounts the client router); missing assets 404.
+    // The sample ships src/Error.wizz (milestone 27), so an unknown
+    // extensionless path answers 404 with the rendered error page; missing
+    // assets keep their plain-text 404.
     const fallbackResponse = await fetch(`${url}/no-such-route`);
-    assert.equal(fallbackResponse.status, 200);
+    assert.equal(fallbackResponse.status, 404);
     const fallbackHtml = await fallbackResponse.text();
-    assert.match(fallbackHtml, /<div id="app"><\/div>/);
-    assert.equal(fallbackHtml.includes('application/wizz-state'), false);
+    assert.match(fallbackHtml, /<h1[^>]*>Page not found<\/h1>/);
+    assert.match(fallbackHtml, /<script type="application\/wizz-state" data-wizz-status="404">/);
+    // public/favicon.svg is copied to the dist root and served.
+    const favicon = await fetch(`${url}/favicon.svg`);
+    assert.equal(favicon.status, 200);
+    assert.equal(favicon.headers.get('content-type'), 'image/svg+xml');
     assert.equal((await fetch(`${url}/missing.js`)).status, 404);
 
     // Malformed percent-encoding is a bad request, not a crash; encoded
@@ -1463,6 +1473,206 @@ test('the node adapter host serves the built project standalone', async (t) => {
     assert.equal((await fetch(`${url}/%2e%2e%2f%2e%2e%2fpackage.json`)).status, 404);
   } finally {
     child.kill();
+  }
+});
+
+// Milestone 27 step 1: the author error page.
+const ERROR_PAGE_SOURCE = [
+  '<script>',
+  'export let status = 0;',
+  "export let message = '';",
+  '</script>',
+  '<wizz:head><title>Error {status}</title></wizz:head>',
+  '<main class="error"><h1>{status}</h1><p>{message}</p></main>',
+  '<wizz:style>.error h1 { color: red }</wizz:style>'
+].join('\n');
+const CLIENT_ONLY_ERROR_PAGE_SOURCE = '<script>\nimport Ghost from "./components/Ghost.wizz";\nexport let status = 0;\n</script><main>{status}<Ghost /></main>';
+
+function createErrorPageProject(t, files = {}) {
+  const projectDirectory = createTemporaryDirectory();
+  t.after(() => fs.rmSync(projectDirectory, { recursive: true, force: true }));
+  const inputDirectory = path.join(projectDirectory, 'src');
+  const outputDirectory = path.join(projectDirectory, 'dist');
+  writeFile(path.join(projectDirectory, 'index.html'), '<!doctype html><html><head><title>t</title></head><body><div id="app"></div><script type="module" src="/runtime/main.js"></script></body></html>');
+  writeFile(path.join(inputDirectory, 'App.wizz'), '<main><h1>Home</h1></main>');
+  for (const [name, source] of Object.entries(files)) {
+    writeFile(path.join(inputDirectory, name), source);
+  }
+  return { projectDirectory, inputDirectory, outputDirectory };
+}
+
+async function importManifest(outputDirectory) {
+  const manifestPath = path.join(outputDirectory, 'runtime', 'routes.js');
+  writeFile(path.join(outputDirectory, 'package.json'), '{"type":"module"}');
+  return import(`${pathToFileURL(manifestPath).href}?v=${Date.now()}-${Math.random()}`);
+}
+
+test('src/Error.wizz is never a route and travels as the manifest errorModule', async (t) => {
+  const { inputDirectory, outputDirectory } = createErrorPageProject(t, {
+    'Error.wizz': ERROR_PAGE_SOURCE,
+    'pages/error.wizz': '<main><p>The /error page</p></main>'
+  });
+
+  assert.equal(getRoutePath(inputDirectory, path.join(inputDirectory, 'Error.wizz')), null);
+  assert.equal(isErrorPagePath(inputDirectory, path.join(inputDirectory, 'Error.wizz')), true);
+  assert.equal(isErrorPagePath(inputDirectory, path.join(inputDirectory, 'pages', 'error.wizz')), false);
+  assert.equal(isErrorPagePath(inputDirectory, path.join(inputDirectory, 'components', 'Error.wizz')), false);
+
+  const result = buildProject(inputDirectory, outputDirectory, createLogger());
+  assert.equal(result.failedCount, 0);
+
+  const { pageModules, errorModule } = await importManifest(outputDirectory);
+  assert.deepEqual(pageModules.map(({ routePath }) => routePath), ['/', '/error']);
+  assert.equal(pageModules[1].filePath, 'pages/error.wizz');
+  assert.deepEqual(errorModule, {
+    filePath: 'Error.wizz',
+    modulePath: '../Error.js',
+    serverModulePath: '../Error.server.js',
+    hydratableModulePath: '../Error.hydrate.js'
+  });
+  for (const file of ['Error.js', 'Error.server.js', 'Error.hydrate.js']) {
+    assert.equal(fs.existsSync(path.join(outputDirectory, file)), true, file);
+  }
+});
+
+test('a lowercase root error.wizz or a nested Error.wizz is an ordinary component', async (t) => {
+  const { inputDirectory, outputDirectory } = createErrorPageProject(t, {
+    'error.wizz': '<p>lower</p>',
+    'components/Error.wizz': '<p>nested</p>'
+  });
+  buildProject(inputDirectory, outputDirectory, createLogger());
+  const { errorModule } = await importManifest(outputDirectory);
+  // On a case-insensitive filesystem the discovered name is still `error.wizz`.
+  assert.equal(errorModule, null);
+});
+
+test('a client-only error page has null server paths in the manifest', async (t) => {
+  // An import with no build of its own fails the server gate, so the page
+  // ships client-only, like any route that fails it.
+  const { inputDirectory, outputDirectory } = createErrorPageProject(t, {
+    'Error.wizz': CLIENT_ONLY_ERROR_PAGE_SOURCE
+  });
+  buildProject(inputDirectory, outputDirectory, createLogger());
+  const { errorModule } = await importManifest(outputDirectory);
+  assert.deepEqual(errorModule, {
+    filePath: 'Error.wizz',
+    modulePath: '../Error.js',
+    serverModulePath: null,
+    hydratableModulePath: null
+  });
+});
+
+test('a compact manifest still exports a parseable errorModule', async (t) => {
+  const { inputDirectory, outputDirectory } = createErrorPageProject(t, { 'Error.wizz': ERROR_PAGE_SOURCE });
+  buildProject(inputDirectory, outputDirectory, createLogger(), { compact: true });
+  const { errorModule } = await importManifest(outputDirectory);
+  assert.equal(errorModule.serverModulePath, '../Error.server.js');
+});
+
+test('the node adapter host answers unknown pages with a 404 error page and failures with a 500 one', async (t) => {
+  const { projectDirectory, inputDirectory, outputDirectory } = createErrorPageProject(t, {
+    'Error.wizz': ERROR_PAGE_SOURCE,
+    'pages/client.wizz': '<script>\nimport Ghost from "../components/Ghost.wizz";\n</script><main><Ghost /></main>',
+    'server/api/health.js': 'export default function () { return { ok: true }; }\n'
+  });
+  buildProject(inputDirectory, outputDirectory, { log() {}, error() {} }, { adapter: 'node', compact: true });
+
+  // Test-only failure injection: a preload makes fs.existsSync throw for one
+  // request path, which escapes handleRequest to the top-level catch. The
+  // detail quotes a fake secret that must never reach the client.
+  const preloadPath = path.join(projectDirectory, 'force-failure.mjs');
+  writeFile(preloadPath, [
+    "import fs from 'node:fs';",
+    'const original = fs.existsSync;',
+    "fs.existsSync = (candidate) => { if (String(candidate).includes('force-failure')) throw new Error('forced failure SECRET=/etc/shadow'); return original(candidate); };"
+  ].join('\n'));
+
+  const host = await startAdapterHost(t, outputDirectory, {}, ['--import', pathToFileURL(preloadPath).href]);
+  const url = `http://127.0.0.1:${host.port}`;
+  try {
+    const missing = await fetch(`${url}/no-such-page`);
+    assert.equal(missing.status, 404);
+    assert.match(missing.headers.get('content-type') || '', /text\/html/);
+    const missingHtml = await missing.text();
+    assert.match(missingHtml, /<div id="app"><main class="error"[^>]*><h1[^>]*>404<\/h1><p[^>]*>Page not found<\/p>/);
+    assert.match(missingHtml, /<script type="application\/wizz-state" data-wizz-status="404">/);
+    assert.match(missingHtml, /<!--wizz:head-start--><title[^>]*>Error 404<\/title>/);
+
+    const failure = await fetch(`${url}/force-failure`);
+    assert.equal(failure.status, 500);
+    const failureHtml = await failure.text();
+    assert.match(failureHtml, />500<\/h1><p[^>]*>Something went wrong<\/p>/);
+    assert.match(failureHtml, /<script type="application\/wizz-state" data-wizz-status="500">/);
+    assert.equal(failureHtml.includes('SECRET'), false);
+    assert.equal(failureHtml.includes('shadow'), false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.match(host.stderr(), /forced failure SECRET/);
+
+    // Unchanged surfaces: routes, client-only routes, API misses, assets.
+    assert.equal((await fetch(`${url}/`)).status, 200);
+    const clientOnly = await fetch(`${url}/client`);
+    assert.equal(clientOnly.status, 200);
+    assert.equal((await clientOnly.text()).includes('application/wizz-state'), false);
+    const apiMiss = await fetch(`${url}/api/missing`);
+    assert.equal(apiMiss.status, 404);
+    assert.match(apiMiss.headers.get('content-type') || '', /application\/json/);
+    const assetMiss = await fetch(`${url}/missing.png`);
+    assert.equal(assetMiss.status, 404);
+    assert.equal(await assetMiss.text(), 'Not found');
+  } finally {
+    host.child.kill();
+  }
+});
+
+test('the node adapter host falls back when the error page itself throws, never retrying it', async (t) => {
+  const { projectDirectory, inputDirectory, outputDirectory } = createErrorPageProject(t, { 'Error.wizz': ERROR_PAGE_SOURCE });
+  buildProject(inputDirectory, outputDirectory, { log() {}, error() {} }, { adapter: 'node' });
+  // Replace the built server module with one that throws on every render.
+  fs.writeFileSync(path.join(outputDirectory, 'Error.server.js'), "export function renderComponent() { throw new Error('error page broke'); }\nexport function serializeInitialState() { return ''; }\n");
+  const preloadPath = path.join(projectDirectory, 'force-failure.mjs');
+  writeFile(preloadPath, "import fs from 'node:fs';\nconst o = fs.existsSync;\nfs.existsSync = (c) => { if (String(c).includes('force-failure')) throw new Error('outer failure'); return o(c); };\n");
+
+  const host = await startAdapterHost(t, outputDirectory, {}, ['--import', pathToFileURL(preloadPath).href]);
+  const url = `http://127.0.0.1:${host.port}`;
+  try {
+    // 404: the status stays truthful and the shell lets the router mount the page.
+    const missing = await fetch(`${url}/no-such-page`);
+    assert.equal(missing.status, 404);
+    const missingHtml = await missing.text();
+    assert.match(missingHtml, /<div id="app"><\/div>/);
+    assert.equal(missingHtml.includes('application/wizz-state'), false);
+
+    // 500: today's plain text, with both failures logged.
+    const failure = await fetch(`${url}/force-failure`);
+    assert.equal(failure.status, 500);
+    assert.equal(await failure.text(), 'Internal server error');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.match(host.stderr(), /outer failure/);
+    assert.match(host.stderr(), /Error page failed to render \(500\): error page broke/);
+    assert.match(host.stderr(), /Error page failed to render \(404\): error page broke/);
+  } finally {
+    host.child.kill();
+  }
+});
+
+test('without Error.wizz the node adapter host keeps the 200 shell for unknown pages and plain-text 500s', async (t) => {
+  const { projectDirectory, inputDirectory, outputDirectory } = createErrorPageProject(t);
+  buildProject(inputDirectory, outputDirectory, { log() {}, error() {} }, { adapter: 'node' });
+  const shell = fs.readFileSync(path.join(outputDirectory, 'index.html'), 'utf8');
+  const preloadPath = path.join(projectDirectory, 'force-failure.mjs');
+  writeFile(preloadPath, "import fs from 'node:fs';\nconst o = fs.existsSync;\nfs.existsSync = (c) => { if (String(c).includes('force-failure')) throw new Error('outer failure'); return o(c); };\n");
+
+  const host = await startAdapterHost(t, outputDirectory, {}, ['--import', pathToFileURL(preloadPath).href]);
+  const url = `http://127.0.0.1:${host.port}`;
+  try {
+    const missing = await fetch(`${url}/no-such-page`);
+    assert.equal(missing.status, 200);
+    assert.equal(await missing.text(), shell);
+    const failure = await fetch(`${url}/force-failure`);
+    assert.equal(failure.status, 500);
+    assert.equal(await failure.text(), 'Internal server error');
+  } finally {
+    host.child.kill();
   }
 });
 
@@ -2143,4 +2353,304 @@ test('a malformed shell is located on its own lines even when the stylesheet lin
   const shell = fs.readFileSync(path.join(projectDirectory, 'dist-ok', 'index.html'), 'utf8');
   assert.match(shell, /<link rel="stylesheet" href="\/wizz\.css">\n<\/head>/);
   assert.ok(shell.includes('<div id="app"></div>'));
+});
+
+// Milestone 27 step 2: the public/ directory.
+function createPublicProject(t, publicFiles, sourceFiles = {}) {
+  const projectDirectory = createTemporaryDirectory();
+  t.after(() => fs.rmSync(projectDirectory, { recursive: true, force: true }));
+  writeFile(path.join(projectDirectory, 'index.html'), '<!doctype html><html><head><title>t</title></head><body><div id="app"></div></body></html>');
+  writeFile(path.join(projectDirectory, 'src', 'App.wizz'), '<main><p>Home</p></main>');
+  for (const [name, source] of Object.entries(sourceFiles)) writeFile(path.join(projectDirectory, 'src', name), source);
+  for (const [name, contents] of Object.entries(publicFiles)) {
+    fs.mkdirSync(path.dirname(path.join(projectDirectory, 'public', name)), { recursive: true });
+    fs.writeFileSync(path.join(projectDirectory, 'public', name), contents);
+  }
+  return {
+    projectDirectory,
+    inputDirectory: path.join(projectDirectory, 'src'),
+    outputDirectory: path.join(projectDirectory, 'dist')
+  };
+}
+
+// Bytes a text or HTML compactor would change: comments, runs of spaces, and
+// non-UTF-8 bytes, so a byte-for-byte copy is the only way to keep them.
+const PUBLIC_BINARY = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe, 0x0d, 0x0a, 0x20, 0x20]);
+const PUBLIC_SCRIPT = '/* analytics */\nwindow.x   =   1;   // keep me\n';
+const PUBLIC_HTML = '<!-- hello -->\n<p>   spaced   </p>\n';
+
+test('public files are copied into the dist root byte for byte, nested paths included', (t) => {
+  const { inputDirectory, outputDirectory } = createPublicProject(t, {
+    'favicon.svg': '<svg/>',
+    'images/logo.png': PUBLIC_BINARY,
+    'scripts/analytics.js': PUBLIC_SCRIPT,
+    'docs/index.html': PUBLIC_HTML,
+    '.env': 'SECRET=1',
+    '.well-known/security.txt': 'Contact: x'
+  });
+  const logger = createLogger();
+  const result = buildProject(inputDirectory, outputDirectory, logger);
+  assert.deepEqual(result, { compiledCount: 1, failedCount: 0 });
+  assert.equal(logger.errors.length, 0);
+
+  assert.equal(fs.readFileSync(path.join(outputDirectory, 'favicon.svg'), 'utf8'), '<svg/>');
+  assert.deepEqual(fs.readFileSync(path.join(outputDirectory, 'images', 'logo.png')), PUBLIC_BINARY);
+  assert.equal(fs.readFileSync(path.join(outputDirectory, 'scripts', 'analytics.js'), 'utf8'), PUBLIC_SCRIPT);
+  assert.equal(fs.readFileSync(path.join(outputDirectory, 'docs', 'index.html'), 'utf8'), PUBLIC_HTML);
+  // Dotfiles and dot-directories never ship.
+  assert.equal(fs.existsSync(path.join(outputDirectory, '.env')), false);
+  assert.equal(fs.existsSync(path.join(outputDirectory, '.well-known')), false);
+});
+
+test('--compact copies public files unchanged while it compacts build output', (t) => {
+  const { inputDirectory, outputDirectory } = createPublicProject(t, {
+    'images/logo.png': PUBLIC_BINARY,
+    'scripts/analytics.js': PUBLIC_SCRIPT,
+    'docs/index.html': PUBLIC_HTML
+  });
+  buildProject(inputDirectory, outputDirectory, createLogger(), { compact: true });
+  assert.deepEqual(fs.readFileSync(path.join(outputDirectory, 'images', 'logo.png')), PUBLIC_BINARY);
+  assert.equal(fs.readFileSync(path.join(outputDirectory, 'scripts', 'analytics.js'), 'utf8'), PUBLIC_SCRIPT);
+  assert.equal(fs.readFileSync(path.join(outputDirectory, 'docs', 'index.html'), 'utf8'), PUBLIC_HTML);
+  // The control: the shell itself was compacted.
+  assert.doesNotMatch(fs.readFileSync(path.join(outputDirectory, 'index.html'), 'utf8'), /\n/);
+});
+
+test('a public file colliding with a build artifact fails the build, names both paths, and copies nothing', (t) => {
+  const cases = [
+    ['index.html', 'it collides with a file the build writes'],
+    ['App.css', 'it collides with a file the build writes'],
+    ['wizz.css', 'it collides with a file the build writes'],
+    ['runtime/main.js', 'runtime/ is reserved for generated modules'],
+    ['components/Card.js', 'components/ is reserved for generated modules'],
+    ['pages/x.png', 'pages/ is reserved for generated modules'],
+    ['App.js', 'it collides with a module or route the build owns'],
+    ['Error.server.js', 'it collides with a module or route the build owns'],
+    ['home', 'it collides with a module or route the build owns']
+  ];
+  for (const [name, reason] of cases) {
+    const { projectDirectory, inputDirectory, outputDirectory } = createPublicProject(
+      t,
+      { [name]: 'public copy', 'favicon.svg': '<svg/>' },
+      { 'Error.wizz': '<script>\nexport let status = 0;\n</script><main>{status}</main>', 'pages/Home.wizz': '<main>Home</main>' }
+    );
+    const logger = createLogger();
+    const result = buildProject(inputDirectory, outputDirectory, logger);
+    assert.equal(result.failedCount > 0, true, name);
+    const expected = `Public file ${path.join(projectDirectory, 'public', ...name.split('/'))} collides with ${path.join(outputDirectory, ...name.split('/'))}: ${reason}.`;
+    assert.deepEqual(logger.errors, [expected], name);
+    // No public file was copied, not even the innocent favicon, and the
+    // colliding path holds the build's own output (or nothing).
+    assert.equal(fs.existsSync(path.join(outputDirectory, 'favicon.svg')), false, name);
+    const outputPath = path.join(outputDirectory, ...name.split('/'));
+    if (fs.existsSync(outputPath) && fs.statSync(outputPath).isFile()) {
+      assert.notEqual(fs.readFileSync(outputPath, 'utf8'), 'public copy', name);
+    }
+  }
+});
+
+test('public/server/ is refused outright and reported in the JSON envelope', (t) => {
+  const { projectDirectory, inputDirectory, outputDirectory } = createPublicProject(t, { 'server/notes.txt': 'x' });
+  const result = buildProject(inputDirectory, outputDirectory, createLogger(), { json: true });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.diagnostics, [{
+    code: null,
+    severity: 'error',
+    message: `Public file ${path.join(projectDirectory, 'public', 'server', 'notes.txt')} collides with ${path.join(outputDirectory, 'server', 'notes.txt')}: /server/** is never served, so public/server/ is refused.`,
+    file: null,
+    line: null,
+    column: null
+  }]);
+  assert.equal(fs.existsSync(path.join(outputDirectory, 'server', 'notes.txt')), false);
+});
+
+test('a public symlink escaping public/ is skipped with a note and never copied', (t) => {
+  const { projectDirectory, inputDirectory, outputDirectory } = createPublicProject(t, { 'ok.txt': 'ok' });
+  writeFile(path.join(projectDirectory, 'secret.txt'), 'outside');
+  try {
+    fs.symlinkSync(path.join(projectDirectory, 'secret.txt'), path.join(projectDirectory, 'public', 'escape.txt'));
+  } catch (error) {
+    t.skip(`symlinks unavailable: ${error.code}`);
+    return;
+  }
+  const logger = createLogger();
+  const result = buildProject(inputDirectory, outputDirectory, logger);
+  assert.equal(result.failedCount, 0);
+  assert.ok(logger.messages.includes('Note: skipped public/escape.txt: it resolves outside public/.'));
+  assert.equal(fs.existsSync(path.join(outputDirectory, 'escape.txt')), false);
+  assert.equal(fs.readFileSync(path.join(outputDirectory, 'ok.txt'), 'utf8'), 'ok');
+});
+
+test('a shell-less build copies no public files, and a project without public/ is unchanged', (t) => {
+  const { projectDirectory, inputDirectory, outputDirectory } = createPublicProject(t, { 'favicon.svg': '<svg/>' });
+  fs.rmSync(path.join(projectDirectory, 'index.html'));
+  buildProject(inputDirectory, outputDirectory, createLogger());
+  assert.equal(fs.existsSync(path.join(outputDirectory, 'favicon.svg')), false);
+
+  const plain = createPublicProject(t, {});
+  const logger = createLogger();
+  assert.deepEqual(buildProject(plain.inputDirectory, plain.outputDirectory, logger), { compiledCount: 1, failedCount: 0 });
+  assert.equal(logger.errors.length, 0);
+  assert.equal(logger.messages.some((message) => /public/.test(message)), false);
+});
+
+test('the node adapter host serves public files from dist with their content type', async (t) => {
+  const { inputDirectory, outputDirectory } = createPublicProject(t, { 'favicon.svg': '<svg/>', 'robots.txt': 'User-agent: *\n' });
+  buildProject(inputDirectory, outputDirectory, { log() {}, error() {} }, { adapter: 'node', compact: true });
+  const host = await startAdapterHost(t, outputDirectory);
+  const url = `http://127.0.0.1:${host.port}`;
+  try {
+    const favicon = await fetch(`${url}/favicon.svg`);
+    assert.equal(favicon.status, 200);
+    assert.equal(favicon.headers.get('content-type'), 'image/svg+xml');
+    assert.equal(await favicon.text(), '<svg/>');
+    assert.equal(await (await fetch(`${url}/robots.txt`)).text(), 'User-agent: *\n');
+  } finally {
+    host.child.kill();
+  }
+});
+
+test('an output or input directory overlapping public/ fails the build instead of copying', (t) => {
+  // `wizz build src public`: the output is public/ itself.
+  const first = createPublicProject(t, { 'favicon.svg': '<svg/>' });
+  const publicDirectory = path.join(first.projectDirectory, 'public');
+  const logger = createLogger();
+  const result = buildProject(first.inputDirectory, publicDirectory, logger);
+  assert.equal(result.failedCount, 1);
+  assert.deepEqual(logger.errors, [
+    `Public directory ${publicDirectory} overlaps the output directory ${publicDirectory}: public files are copied into the output, so neither may contain the other.`
+  ]);
+  // A second build sees the same single refusal, not its own output as public files.
+  const again = createLogger();
+  assert.equal(buildProject(first.inputDirectory, publicDirectory, again).failedCount, 1);
+  assert.equal(again.errors.length, 1);
+
+  // An output nested inside public/, and public/ nested inside the output.
+  const nested = createPublicProject(t, { 'favicon.svg': '<svg/>' });
+  assert.equal(buildProject(nested.inputDirectory, path.join(nested.projectDirectory, 'public', 'out'), createLogger()).failedCount, 1);
+  const outer = createPublicProject(t, { 'favicon.svg': '<svg/>' });
+  const outerLogger = createLogger();
+  buildProject(outer.inputDirectory, outer.projectDirectory, outerLogger);
+  assert.ok(outerLogger.errors.some((message) => /overlaps the output directory/.test(message)));
+
+  // Sources inside public/ would ship as public files.
+  const sources = createPublicProject(t, { 'favicon.svg': '<svg/>' });
+  // `wizz build public dist`: the shell sits in the input's parent, so public/ is the input.
+  writeFile(path.join(sources.projectDirectory, 'public', 'App.wizz'), '<main>Public</main>');
+  const sourcesLogger = createLogger();
+  const sourcesResult = buildProject(path.join(sources.projectDirectory, 'public'), sources.outputDirectory, sourcesLogger);
+  assert.equal(sourcesResult.failedCount, 1);
+  assert.match(sourcesLogger.errors[0], /contains the input directory .*: its sources would ship as public files\.$/);
+  assert.equal(fs.existsSync(path.join(sources.outputDirectory, 'favicon.svg')), false);
+
+  // A sibling directory whose name only starts with "public" is not an overlap.
+  const sibling = createPublicProject(t, { 'favicon.svg': '<svg/>' });
+  const siblingOutput = path.join(sibling.projectDirectory, 'public-out');
+  assert.equal(buildProject(sibling.inputDirectory, siblingOutput, createLogger()).failedCount, 0);
+  assert.equal(fs.readFileSync(path.join(siblingOutput, 'favicon.svg'), 'utf8'), '<svg/>');
+});
+
+test('file-vs-directory collisions are counted refusals, never a filesystem throw', (t) => {
+  // Each would otherwise reach copyPublicFiles and throw EISDIR, ENOTDIR, or
+  // EEXIST out of buildProject, or (public/api) shadow GET /api as a file.
+  const cases = [
+    ['runtime', 'runtime/ is reserved for generated modules'],
+    ['pages', 'pages/ is reserved for generated modules'],
+    ['components', 'components/ is reserved for generated modules'],
+    ['api', 'api/ is reserved for server API routes'],
+    ['widgets', 'it collides with a directory the build writes modules into'],
+    ['index.html/x.txt', 'it collides with a file the build writes'],
+    ['App.js/x.txt', 'it collides with a module or route the build owns'],
+    ['widgets/Chart.js/x.txt', 'it collides with a module or route the build owns']
+  ];
+  for (const json of [false, true]) {
+    for (const [name, reason] of cases) {
+      const { projectDirectory, inputDirectory, outputDirectory } = createPublicProject(
+        t,
+        { [name]: 'public copy', 'favicon.svg': '<svg/>' },
+        {
+          'widgets/Chart.wizz': '<div>Chart</div>',
+          'pages/Home.wizz': '<main>Home</main>',
+          'server/api/index.js': 'export default function () { return { ok: true }; }\n'
+        }
+      );
+      const logger = createLogger();
+      const message = `Public file ${path.join(projectDirectory, 'public', ...name.split('/'))} collides with ${path.join(outputDirectory, ...name.split('/'))}: ${reason}.`;
+      // Run twice: the second build meets the directories the first one made.
+      for (let run = 0; run < 2; run++) {
+        const result = buildProject(inputDirectory, outputDirectory, logger, { json });
+        if (json) {
+          assert.equal(result.ok, false, name);
+          assert.deepEqual(result.diagnostics.map((record) => record.message), [message], name);
+        } else {
+          assert.equal(result.failedCount, 1, name);
+        }
+      }
+      if (!json) assert.deepEqual(logger.errors, [message, message], name);
+      assert.equal(fs.existsSync(path.join(outputDirectory, 'favicon.svg')), false, name);
+      const outputPath = path.join(outputDirectory, ...name.split('/'));
+      if (fs.existsSync(outputPath) && fs.statSync(outputPath).isFile()) {
+        assert.notEqual(fs.readFileSync(outputPath, 'utf8'), 'public copy', name);
+      }
+    }
+  }
+});
+
+test('a public symlink to a dotfile inside public/ is skipped with a note', (t) => {
+  const { projectDirectory, inputDirectory, outputDirectory } = createPublicProject(t, { '.env': 'SECRET=1', 'ok.txt': 'ok' });
+  try {
+    fs.symlinkSync(path.join(projectDirectory, 'public', '.env'), path.join(projectDirectory, 'public', 'leak.txt'));
+  } catch (error) {
+    t.skip(`symlinks unavailable: ${error.code}`);
+    return;
+  }
+  const logger = createLogger();
+  assert.equal(buildProject(inputDirectory, outputDirectory, logger).failedCount, 0);
+  assert.ok(logger.messages.includes('Note: skipped public/leak.txt: it resolves to a dotfile or dot-directory.'));
+  assert.equal(fs.existsSync(path.join(outputDirectory, 'leak.txt')), false);
+  assert.equal(fs.readFileSync(path.join(outputDirectory, 'ok.txt'), 'utf8'), 'ok');
+});
+
+// Milestone 27 step 3: a compact build carries no development warnings and
+// no build-machine paths; a normal build keeps both.
+function emittedModules(directory) {
+  const found = [];
+  const visit = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const entryPath = path.join(current, entry.name);
+      if (entry.isDirectory()) visit(entryPath);
+      else if (/\.(m?js|html)$/.test(entry.name)) found.push(entryPath);
+    }
+  };
+  visit(directory);
+  return found;
+}
+
+test('--compact output has no console.warn and no source locations; a normal build keeps them', (t) => {
+  const { projectDirectory, inputDirectory } = createPublicProject(t, {}, {
+    'App.wizz': '<script>\nimport Layout from "./Layout.wizz";\n</script><Layout><p>Home</p></Layout>',
+    'Layout.wizz': '<wizz:head><title>Site</title></wizz:head><main><wizz:slot /></main><wizz:style>main { color: red; }</wizz:style>',
+    'pages/About.wizz': '<wizz:head><title>About</title></wizz:head><main><p>About</p></main>'
+  });
+  const readable = path.join(projectDirectory, 'dist');
+  const compacted = path.join(projectDirectory, 'dist-compact');
+  assert.equal(buildProject(inputDirectory, readable, createLogger(), { adapter: 'node' }).failedCount, 0);
+  assert.equal(buildProject(inputDirectory, compacted, createLogger(), { adapter: 'node', compact: true }).failedCount, 0);
+
+  const readText = (file) => fs.readFileSync(file, 'utf8');
+  const readableText = emittedModules(readable).map(readText).join('\n');
+  assert.match(readableText, /console\.warn\('\[wizz\] Multiple <title>/);
+  assert.match(readableText, /console\.warn\('\[wizz\] hydration mismatch/);
+  assert.match(readableText, /data-wizz-loc/);
+
+  for (const file of emittedModules(compacted)) {
+    const text = readText(file);
+    assert.doesNotMatch(text, /console\.warn/, file);
+    assert.doesNotMatch(text, /data-wizz-loc/, file);
+    assert.equal(text.includes(projectDirectory), false, `${file} names the build directory`);
+  }
+  // Server logs stay: the host keeps its console.error for 500 detail, and
+  // the runtime keeps its route-failure report.
+  assert.match(readText(path.join(compacted, 'server.mjs')), /console\.error/);
+  assert.match(readText(path.join(compacted, 'runtime', 'main.js')), /console\.error\(['"]\[wizz\] Route failed:/);
 });

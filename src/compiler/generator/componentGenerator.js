@@ -37,6 +37,7 @@ function __wizzApplyHead(nodes, loc) {
   const head = document.head;
   const owner = 'h' + (++__wizzHeadOwnerSeq);
   const applied = [];
+  // wizz:dev-start
   const titles = nodes.filter((node) => node.nodeName === 'TITLE');
   const existing = titles.length > 0
     ? Array.prototype.slice.call(head.querySelectorAll('title[data-wizz-head]'))
@@ -44,6 +45,7 @@ function __wizzApplyHead(nodes, loc) {
   if (titles.length > 0 && existing.length > 0) {
     console.warn('[wizz] Multiple <title> declarations are mounted in the document head; the most recently mounted one wins. Existing: ' + (existing[0].getAttribute('data-wizz-loc') || 'unknown location') + ' Latest: ' + loc);
   }
+  // wizz:dev-end
   for (const node of nodes) {
     if (node.nodeName === 'STYLE' && node.getAttribute('data-wizz-style')) {
       const scope = node.getAttribute('data-wizz-style');
@@ -90,10 +92,12 @@ function __wizzClaimHead(nodes) {
     node.setAttribute('data-wizz-head', owner);
     node.removeAttribute('data-wizz-head-id');
   }
+  // wizz:dev-start
   const titles = Array.prototype.slice.call(document.head.querySelectorAll('title[data-wizz-head]'));
   if (titles.length > 1) {
     console.warn('[wizz] Multiple <title> declarations are mounted in the document head; the most recently mounted one wins. Existing: ' + (titles[0].getAttribute('data-wizz-loc') || 'unknown location') + ' Latest: ' + (titles[1].getAttribute('data-wizz-loc') || 'unknown location'));
   }
+  // wizz:dev-end
   // Move the freshly claimed titles to the front so the deepest component's
   // title is the one document.title reads, reproducing the fresh-mount order
   // without re-creating the adopted nodes.
@@ -145,6 +149,24 @@ function __wizzStripOwnedHeadSlice(owner) {
 }
 
 // --- Persistent state (milestone 17) ---
+// Milestone 27 step 3: the development-only parts of an emitted helper sit
+// between `// wizz:dev-start` and `// wizz:dev-end` marker lines. A normal
+// compile drops only the marker lines, so its output is byte-identical to the
+// unmarked helper; a `quietConsole` compile (`wizz build --compact`) drops
+// each marked region whole, warning and the lookups that only feed it. A
+// marker the patterns do not consume is an internal error, never shipped.
+// toString() returns this file's bytes as read, so the patterns accept CRLF
+// too: a checkout or editor that rewrites line endings cannot break them.
+const DEV_MARKER_LINE = /^[ \t]*\/\/ wizz:dev-(?:start|end)\r?\n/gm;
+const DEV_REGION = /^[ \t]*\/\/ wizz:dev-start\r?\n[\s\S]*?^[ \t]*\/\/ wizz:dev-end\r?\n/gm;
+function helperSource(helper, quiet, source = helper.toString()) {
+  source = source.replace(quiet ? DEV_REGION : DEV_MARKER_LINE, '');
+  if (source.includes('wizz:dev-')) {
+    throw new Error(`Internal error: unbalanced development markers in ${helper.name}.`);
+  }
+  return source;
+}
+
 // These four functions are emitted into generated modules via toString() the
 // same way the head helpers are. The channel, per-key registry, and storage
 // listener are shared through a globalThis singleton so one bus serves every
@@ -261,10 +283,16 @@ function __wizzPersistSubscribe(key, callback) {
  *   delivers the component's scoped CSS: no `<style>` code is generated.
  * @param {string} [options.filePath] - Path of the component file, used to
  *   qualify the `data-wizz-loc` diagnostics emitted on head nodes.
+ * @param {boolean} [options.quietConsole] - When true, the module carries no
+ *   `[wizz]` development warnings (duplicate `<title>`, hydration mismatch)
+ *   and no `data-wizz-loc` source locations, which only those warnings read.
+ *   Behavior is unchanged: the latest title still wins and a mismatch still
+ *   falls back to a client mount.
  * @returns {string} The final compiled JavaScript module.
  */
 function generateComponent(astPayload, options = {}) {
   const hydratable = options.hydratable === true;
+  const quiet = options.quietConsole === true;
   if (hydratable) {
     // Hydratable modules are held to the same surface as the server target.
     assertServerRenderable(astPayload, {
@@ -296,12 +324,12 @@ function generateComponent(astPayload, options = {}) {
   const headActive = ownHead || ownStyle || (hydratable && hasRenderedComponentTags);
   // Conflict warnings name a title location when one exists (titles are what
   // conflict), falling back to the block's own location.
-  const headLocLiteral = ownHead
+  const headLocLiteral = ownHead && !quiet
     ? JSON.stringify((options.filePath ? `${options.filePath}:` : '')
       + (astPayload.head.children.find((child) => child.name === 'title') ?? astPayload.head).loc.start.line
       + ':' + (astPayload.head.children.find((child) => child.name === 'title') ?? astPayload.head).loc.start.column)
     : null;
-  const styleLocLiteral = ownStyle
+  const styleLocLiteral = ownStyle && !quiet
     ? JSON.stringify((options.filePath ? `${options.filePath}:` : '')
       + astPayload.style.loc.start.line + ':' + astPayload.style.loc.start.column)
     : null;
@@ -354,11 +382,11 @@ function generateComponent(astPayload, options = {}) {
   if (headActive) {
     builder.add('// --- Head Management ---');
     builder.add('let __wizzHeadOwnerSeq = 0;');
-    builder.add(__wizzApplyHead.toString());
+    builder.add(helperSource(__wizzApplyHead, quiet));
     builder.add('');
     builder.add(__wizzReleaseHead.toString());
     builder.add('');
-    builder.add(__wizzClaimHead.toString());
+    builder.add(helperSource(__wizzClaimHead, quiet));
     builder.add('');
     builder.add(__wizzFindHeadRun.toString());
     builder.add('');
@@ -693,8 +721,10 @@ function generateComponent(astPayload, options = {}) {
       const nodeRef = `__wizzHeadNode_${++headNodeCounter}`;
       builder.add(`const ${nodeRef} = document.createElement(${JSON.stringify(child.name)});`);
       if (child.name === 'title') {
-        const at = `${child.loc.start.line}:${child.loc.start.column}`;
-        builder.add(`${nodeRef}.setAttribute('data-wizz-loc', ${JSON.stringify((options.filePath ? `${options.filePath}:` : '') + at)});`);
+        if (!quiet) {
+          const at = `${child.loc.start.line}:${child.loc.start.column}`;
+          builder.add(`${nodeRef}.setAttribute('data-wizz-loc', ${JSON.stringify((options.filePath ? `${options.filePath}:` : '') + at)});`);
+        }
         emitTitleContent(nodeRef, child);
       }
       (child.attributes || []).forEach((attribute) => emitHeadAttribute(nodeRef, attribute));
@@ -715,7 +745,7 @@ function generateComponent(astPayload, options = {}) {
     builder.add('const __wizzNodes = [];');
     builder.add(`const __wizzStyleNode = document.createElement('style');`);
     builder.add(`__wizzStyleNode.setAttribute('data-wizz-style', ${JSON.stringify(astPayload.style.scope)});`);
-    builder.add(`__wizzStyleNode.setAttribute('data-wizz-loc', ${styleLocLiteral});`);
+    if (!quiet) builder.add(`__wizzStyleNode.setAttribute('data-wizz-loc', ${styleLocLiteral});`);
     builder.add(`__wizzStyleNode.textContent = ${JSON.stringify(scopeCss(astPayload.style.css, astPayload.style.scope))};`);
     builder.add('__wizzNodes.push(__wizzStyleNode);');
     builder.add('return __wizzNodes;');
@@ -741,6 +771,8 @@ function generateComponent(astPayload, options = {}) {
   // their ref through __wizzApplyHead (styles dedup by scope); the combined
   // list is what destroy releases.
   builder.add('\n// --- Initialization ---');
+  // The location argument only feeds the title-conflict warning.
+  const locArgument = (literal) => (literal === null ? '' : `, ${literal}`);
   const emitHeadApply = (hydratePath) => {
     if (ownHead) {
       builder.add(hydratePath
@@ -750,11 +782,11 @@ function generateComponent(astPayload, options = {}) {
         : '// Apply before mounting children so their heads prepend in front of'
         + ' this one — the deepest component\'s title is what document.title reads.');
       builder.add(hydratePath
-        ? '__wizzOwnHead = __wizzAdopted.__wizzOwnHead || __wizzApplyHead(__wizzCreateHead(), ' + headLocLiteral + ');'
-        : `__wizzOwnHead = __wizzApplyHead(__wizzCreateHead(), ${headLocLiteral});`);
+        ? '__wizzOwnHead = __wizzAdopted.__wizzOwnHead || __wizzApplyHead(__wizzCreateHead()' + locArgument(headLocLiteral) + ');'
+        : `__wizzOwnHead = __wizzApplyHead(__wizzCreateHead()${locArgument(headLocLiteral)});`);
     }
     if (ownStyle) {
-      builder.add(`const __wizzStyleNodes = __wizzApplyHead(__wizzCreateStyle(), ${styleLocLiteral});`);
+      builder.add(`const __wizzStyleNodes = __wizzApplyHead(__wizzCreateStyle()${locArgument(styleLocLiteral)});`);
       builder.add('__wizzOwnHead = __wizzOwnHead ? __wizzOwnHead.concat(__wizzStyleNodes) : __wizzStyleNodes;');
     }
   };
@@ -957,4 +989,5 @@ function renderedImportNames(templateAST, name) {
   return (templateAST.children || []).some(scan);
 }
 
-module.exports = { generateComponent };
+// helperSource is exported for its own tests (marker handling, CRLF).
+module.exports = { generateComponent, helperSource };

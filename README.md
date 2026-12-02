@@ -35,7 +35,7 @@ The sample project is the showcase starter: the global design-token stylesheet (
 
 A Wizz project contains only source files. The framework is not vendored into the project: the compiler, runtime, and CLI live in the managed install (`${XDG_DATA_HOME:-~/.local/share}/wizz`), and the `wizz` command loads them from there.
 
-You edit only `index.html`, `App.css`, and `src/**/*.wizz`. Everything else is generated: `wizz dev` and `wizz build` write `dist/` containing the compiled component modules, a copy of the runtime (`dist/runtime/`), and the extracted `wizz.css`. Treat `dist/` as disposable build output — browsers never see the compiler, and the generated `dist/` is self-contained for deployment.
+You edit only `index.html`, `App.css`, `public/**`, and `src/**/*.wizz`. Everything else is generated: `wizz dev` and `wizz build` write `dist/` containing the compiled component modules, a copy of the runtime (`dist/runtime/`), the extracted `wizz.css`, and copies of your [static files](#static-files). Treat `dist/` as disposable build output — browsers never see the compiler, and the generated `dist/` is self-contained for deployment.
 
 To upgrade the installed framework after a new release, run `wizz update` (or re-run the installer; the install is a snapshot, not a link to any repository).
 
@@ -107,8 +107,10 @@ wizz build
 This compiles `src` into `dist`. To choose both directories explicitly, pass both arguments:
 
 ```bash
-wizz build components public
+wizz build components out
 ```
+
+The output directory may not be, contain, or sit inside the project's `public/` directory ([Static files](#static-files)).
 
 Add `--json` (in any argument position) to print a machine-parsable diagnostics envelope to stdout instead of the per-file prose — for editor and CI integrations:
 
@@ -134,7 +136,7 @@ Every compiler diagnostic carries a stable code (`WIZZ-P###` for parse-stage fai
 
 ### Compact production builds
 
-`wizz build --compact` (in any argument position, at most once) shrinks everything the build emits for production deployment: the generated client, `.server.js`, and `.hydrate.js` modules, the copied `dist/runtime/**` and both manifests, `wizz.css` and the copied `App.css`, `dist/index.html`, and — with `--adapter node` — `dist/server.mjs`. The compactor is hand-rolled and conservative: it removes comments and insignificant whitespace and nothing else, with no identifier mangling or other rewrites, so the compacted `dist/` behaves exactly like a normal build. Strings, template literals, regex literals, and line breaks that automatic semicolon insertion depends on survive unchanged; in CSS, strings, `url(...)`, escapes, and whitespace that is a descendant combinator are kept; in HTML, tags and the contents of `<pre>`, `<textarea>`, `<script>` (including the `application/wizz-state` payload), and `<style>` are copied byte for byte. Authored API handlers under `dist/server/**` stay verbatim copies.
+`wizz build --compact` (in any argument position, at most once) shrinks everything the build emits for production deployment: the generated client, `.server.js`, and `.hydrate.js` modules, the copied `dist/runtime/**` and both manifests, `wizz.css` and the copied `App.css`, `dist/index.html`, and — with `--adapter node` — `dist/server.mjs`. The compactor is hand-rolled and conservative: it removes comments and insignificant whitespace and nothing else, with no identifier mangling or other rewrites, so the compacted `dist/` behaves exactly like a normal build. Strings, template literals, regex literals, and line breaks that automatic semicolon insertion depends on survive unchanged; in CSS, strings, `url(...)`, escapes, and whitespace that is a descendant combinator are kept; in HTML, tags and the contents of `<pre>`, `<textarea>`, `<script>` (including the `application/wizz-state` payload), and `<style>` are copied byte for byte. Authored API handlers under `dist/server/**` and [public files](#static-files) stay verbatim copies.
 
 A compact build writes no source maps and no `//# sourceMappingURL` comments (and removes maps an earlier readable build left in `dist/`): compaction moves every position a map describes, and a public production map hands out the original source. A normal `wizz build` keeps its maps, so debugging stays a rebuild away. A source the compactor cannot read safely — an unterminated string or comment in a `<script>` or `<wizz:style>` block, `App.css`, or `index.html` — fails the build with its file, line, and column instead of emitting corrupted output. With `--json` the envelope additionally carries `compact: true`.
 
@@ -142,6 +144,28 @@ A compact build writes no source maps and no `//# sourceMappingURL` comments (an
 wizz build --compact
 wizz build --adapter node --compact --json
 ```
+
+A compact build is also a quiet one. Generated modules carry none of the `[wizz]` development warnings, which are the duplicate-`<title>` warning and the `hydration mismatch` warning. Head nodes carry no `data-wizz-loc` source locations: those exist only for the warnings, and they name the build machine's paths. What the warnings report still happens: the most recently mounted title wins, and a mismatch still falls back to a client mount. A normal `wizz build` and `wizz dev` keep every warning. Two messages are not development warnings, so they stay:
+
+- The runtime's `[wizz] Route failed:` report, when a route fails to load or mount and the error page shows. It is a real failure, and the browser console is the only place a client-side failure is visible.
+- Server-side logging in `dist/server.mjs`, which keeps each 500's detail.
+
+The router never leaves an `Uncaught (in promise)` in the console. A failure it does not otherwise handle, such as a component whose `destroy()` throws, goes to that same report.
+
+### Static files
+
+Put files that should be served as they are (a favicon, `robots.txt`, images, fonts) in a `public/` directory beside `index.html`. `wizz build` copies them into the `dist/` root byte for byte, nested paths included, so `public/favicon.svg` is served at `/favicon.svg` and `public/images/logo.png` at `/images/logo.png`. `--compact` copies them unchanged: they are your assets, not build output. `wizz init` writes a `public/favicon.svg` and links it from the shell.
+
+`wizz dev` serves `public/` straight from source, so an edit or a new file shows on the next request without a rebuild, and a public `.html` file gets the reload script. Deleting a public file does not remove the copy an earlier build left in `dist/`; delete `dist/` to drop it.
+
+Some paths are refused, and a refusal fails the build, naming the public file and the output path it would overwrite, with no public file copied:
+
+- `index.html`, `App.css`, `wizz.css`, `package.json`, and `server.mjs` at the root, which the build writes, and anything below those names (`public/index.html/x`);
+- `runtime`, `components`, `pages`, `api`, and `_wizz`, as a file or anything below them;
+- `server`, as a file or anything below it, because `/server/**` is never served;
+- a path a compiled module or source map uses (`App.js`, `widgets/Chart.hydrate.js`) or anything below it, a file where the build writes modules into a directory (`public/widgets` beside `src/widgets/Chart.wizz`), and a page route (`public/home` against `/home`). Files inside such a directory, and below a route path (`public/docs/logo.png` beside `/docs`), are fine.
+
+The comparison ignores case. An output directory that is, contains, or sits inside `public/` is refused too. Dotfiles and dot-directories (`.env`, `.DS_Store`, `.well-known/`) are never copied or served, and a symlink that resolves outside `public/`, or to a dot entry inside it, is skipped with a note. A project without an `index.html` shell copies no public files.
 
 ### Deploying with the node adapter
 
@@ -154,7 +178,7 @@ PORT=3000 node dist/server.mjs   # or any port via PORT (0-65535, validated)
 
 The host resolves `dist` from its own file location, so `node server.mjs` also works when run from inside the `dist/` directory.
 
-The host serves traversal-guarded static files from `dist/` (encoded dots, backslashes, drive letters, double slashes, and NUL bytes resolve inside the containment check, and a symlink inside `dist/` pointing outside cannot be streamed — every served file's canonical path is re-checked against the canonical `dist/` before any bytes leave), server-renders the routes listed in `dist/runtime/routes.js` (exact pathname match, mirroring the client router, with the state script delivered as a sibling of the mount point and the head wrapped in `<!--wizz:head-start-->…<!--wizz:head-end-->`), runs the API handlers listed in `dist/runtime/apiRoutes.js` at `/api/**` behind the same frozen request context and return shapes as `wizz dev`, answers unmatched API paths with 404 JSON (never the SPA shell), falls back to the document shell for every other extensionless path, and never serves `/server/**` as static files — handler source and private `_` modules are unreachable. Secrets load from a `.env.server` in the directory the host is started in (real environment values are never overridden); deployment platforms normally provide environment variables directly. This is still not an application server: no sessions, persistence, or middleware — production application hosting remains external to the framework. Platform-specific adapters (Vercel, Cloudflare Workers, Lambda) are not part of the framework; each would reshape the same platform-neutral `dist/` artifact for one host, and none ship today.
+The host serves traversal-guarded static files from `dist/` (encoded dots, backslashes, drive letters, double slashes, and NUL bytes resolve inside the containment check, and a symlink inside `dist/` pointing outside cannot be streamed — every served file's canonical path is re-checked against the canonical `dist/` before any bytes leave), server-renders the routes listed in `dist/runtime/routes.js` (exact pathname match, mirroring the client router, with the state script delivered as a sibling of the mount point and the head wrapped in `<!--wizz:head-start-->…<!--wizz:head-end-->`), runs the API handlers listed in `dist/runtime/apiRoutes.js` at `/api/**` behind the same frozen request context and return shapes as `wizz dev`, answers unmatched API paths with 404 JSON (never the SPA shell), answers an extensionless path that matches no page with the [error page](#the-error-page) and 404 (or the document shell with 200 when the project has no `src/Error.wizz`), answers a request that fails outright with the error page and 500, and never serves `/server/**` as static files — handler source and private `_` modules are unreachable. Secrets load from a `.env.server` in the directory the host is started in (real environment values are never overridden); deployment platforms normally provide environment variables directly. This is still not an application server: no sessions, persistence, or middleware — production application hosting remains external to the framework. Platform-specific adapters (Vercel, Cloudflare Workers, Lambda) are not part of the framework; each would reshape the same platform-neutral `dist/` artifact for one host, and none ship today.
 
 Start the development server with:
 
@@ -172,7 +196,7 @@ Print what you have installed with:
 wizz --version
 ```
 
-which prints the compiler and contract version triple, for example `wizz 1.30.0 (compiler 1.30.0, syntax 1.10.0, output 1.17.0)`. The public CLI accepts `init`, `build`, `dev`, `mcp`, `update`, `install-vscode-extension`, and `--version`; `init` accepts an optional directory plus `--force` and one of `--sample`/`--bare`, `build` accepts either no directory arguments or both an input and an output directory, plus the optional `--json`, `--adapter <name>`, and `--compact` flags, `dev` accepts optional `--port <n>` and `--host <addr>`, and `mcp` accepts optional `--root <dir>` and `--allow-write`.
+which prints the compiler and contract version triple, for example `wizz 1.31.0 (compiler 1.31.0, syntax 1.10.0, output 1.18.0)`. The public CLI accepts `init`, `build`, `dev`, `mcp`, `update`, `install-vscode-extension`, and `--version`; `init` accepts an optional directory plus `--force` and one of `--sample`/`--bare`, `build` accepts either no directory arguments or both an input and an output directory, plus the optional `--json`, `--adapter <name>`, and `--compact` flags, `dev` accepts optional `--port <n>` and `--host <addr>`, and `mcp` accepts optional `--root <dir>` and `--allow-write`.
 
 `wizz dev` requires an `index.html` document shell in the project directory. It validates that requirement before opening the server, so a missing shell reports an error and exits instead of failing later while handling a request. Build failures and invalid command usage also exit non-zero.
 
@@ -541,9 +565,40 @@ src/pages/Docs/index.wizz    -> /docs
 
 Route paths are lowercased. `App.wizz` and `pages/index.wizz` both claim `/`, so a project may contain only one of them. A build also rejects duplicate normalized paths and any page path beginning with `/runtime` or `/server` — reserved for Wizz runtime files and for server handler output (a page routed there would be silently unreachable in development SSR). Errors identify the conflicting component paths.
 
-The router loads only the component matching `window.location.pathname`, destroys the previously mounted component before each replacement, and renders `Not found` for unmatched paths. Adding, renaming, nesting, or removing a page takes effect after the next `wizz build` or rebuild from `wizz dev`; a removed page is no longer present in the generated route manifest even if an older compiled module remains in `dist`.
+The router loads only the component matching `window.location.pathname` and destroys the previously mounted component before each replacement. For unmatched paths it mounts the error page (below), or renders a bare `Not found` when the project has none. Adding, renaming, nesting, or removing a page takes effect after the next `wizz build` or rebuild from `wizz dev`; a removed page is no longer present in the generated route manifest even if an older compiled module remains in `dist`.
 
 The router also exposes `navigate(pathname)`, which updates browser history with `pushState()` and rerenders. Browser Back and Forward navigation rerenders through the `popstate` listener.
+
+### The error page
+
+An optional `src/Error.wizz`, beside `App.wizz`, is the project's error page. It receives two props:
+
+```html
+<script>
+  export let status = 404;
+  export let message = '';
+</script>
+
+<wizz:head><title>{status} - My site</title></wizz:head>
+
+<main class="error">
+  <h1>{status}</h1>
+  <p>{message}</p>
+  {#if status === 404}<a href="/">Back to the home page</a>{/if}
+</main>
+```
+
+It lives outside `src/pages/`, so it never gets a route of its own, and `src/pages/error.wizz` keeps its `/error` route. The name is matched exactly (`Error.wizz`, case-sensitive, directly in `src/`). It is an ordinary component, so it can use a root `<Layout>`, `<wizz:head>`, and scoped styles. Branch on `status` with `{#if}`; there are no per-status files.
+
+| Situation | Without `Error.wizz` | With `Error.wizz` |
+|---|---|---|
+| An extensionless path that matches no page (`/no-such-page`) | the shell with 200; the router shows a bare `Not found` | **404** with the error page server-rendered (`status: 404`, `message: "Page not found"`), hydrated by the router |
+| A request that fails outright in `wizz dev` or the node adapter | 500 with the plain text `Internal server error` | **500** with the error page (`status: 500`, `message: "Something went wrong"`) |
+| A route module that fails to import or whose mount throws in the browser (for example a stale chunk after a redeploy) | a bare `Something went wrong` | the error page mounted with `status: 500` |
+| A registered page that is not server-renderable, or whose server render throws | the shell with 200 | the shell with 200 (unchanged: the page may still work once it mounts) |
+| Unmatched `/api/**` paths and missing assets | 404 JSON and plain-text 404 | unchanged |
+
+The message is a fixed text per status. It never carries the error's detail, which can quote secrets or file paths; the detail goes to the server log only (the rule API 500s follow). If the error page itself fails, it is not tried again: a 500 answers the plain text above, a 404 answers the shell with 404 so the router can still mount the page, and both failures are logged. An error page that is not server-renderable gets the same 404 shell. A server-rendered error page marks its state script with `data-wizz-status="404"` or `"500"`, so the router adopts it as the error page for that status even when the path is a registered route (a 500 can answer `/home`). The router reports route failures through `console.error('[wizz] Route failed:', error)` instead of an unhandled rejection.
 
 ## Nested Components
 
@@ -760,7 +815,7 @@ As a consumer of generated modules, within one `output` major version every gene
 A breaking change to either contract bumps its major version and the compiler's major version. Every compiled module is stamped with all three versions on its first line, so build artifacts stay traceable to the compiler that produced them:
 
 ```js
-// Generated by Wizz 1.30.0 (component syntax 1.10.0, generated output 1.17.0). Edits will be overwritten.
+// Generated by Wizz 1.31.0 (component syntax 1.10.0, generated output 1.18.0). Edits will be overwritten.
 ```
 
 `compile()` also returns the frozen version table as its `version` field.
@@ -786,7 +841,7 @@ Deliver `html` inside the mount point and `stateScript` as a **sibling** of the 
 const { source } = compile(homeSource, { filePath: 'src/pages/Home.wizz', hydratable: true });
 ```
 
-The generated module keeps its default `mountComponent(target, props)` export and additionally exports `hydrateComponent(target, props, state)`. Hydration adopts the server-rendered DOM in place — verifying tags, `data-wizz-id` attributes, and text contents against the template AST — attaches event listeners after the walk passes, and drives the usual reactive updates. On any mismatch it emits one `console.warn('[wizz] hydration mismatch: …')`, clears the mount point, and falls back to a full client render, so a failed hydration is always safe.
+The generated module keeps its default `mountComponent(target, props)` export and additionally exports `hydrateComponent(target, props, state)`. Hydration adopts the server-rendered DOM in place — verifying tags, `data-wizz-id` attributes, and text contents against the template AST — attaches event listeners after the walk passes, and drives the usual reactive updates. On any mismatch it emits one `console.warn('[wizz] hydration mismatch: …')` (omitted under `wizz build --compact`), clears the mount point, and falls back to a full client render, so a failed hydration is always safe.
 
 The server-renderable surface covers everything with a deterministic initial rendering: static markup, text interpolations, dynamic attributes, top-level props, the `{#if}` branch selected at render time (the client replaces it when its condition changes), `{#each}` lists (browser target's body rule applies: one root per item, an element or a component tag; nested `{#if}`/`{#each}` blocks, row components, and the blocks inside them render too; `on:` directives are client-only and never rendered), and **imported component tags**. A component tag renders by calling the child's own server module, so the surface is defined recursively — a page is server-renderable when its entire component tree is. Child state snapshots serialize under the framework-reserved `__wizz` key (`state.__wizz.components["<componentId>"]`); reactive variable names cannot start with `__wizz`, so the namespace stays framework-owned. Event handlers and lifecycle hooks remain client-only, and author scripts that read browser globals (e.g. `document.location`) are the author's responsibility — the compile gate passes but `renderComponent()` fails at runtime, exactly like any nondeterministic module state in other frameworks. Server output produces no source map.
 
@@ -805,8 +860,9 @@ Hydratable modules export a second entry alongside `hydrateComponent`: **`hydrat
 `wizz dev` performs this delivery natively, per route:
 
 - At build time, every server-renderable file additionally emits `<name>.server.js` and `<name>.hydrate.js` beside its client module — pages *and* their imported components, so the recursive rendering can resolve. The generated route manifest advertises both paths for **pages** (`serverModulePath`, `hydratableModulePath`). Eligibility is a build-time artifact: a file that fails the gate gets no server builds, its page keeps `null` manifest fields, and it is served exactly as before. Files that flip eligibility on rebuild are governed by the fresh manifest, never by leftover files from earlier builds.
-- When a document request matches a manifest route with a server module, the dev server renders it per request: `renderComponent()` HTML goes inside `#app` and the state script is emitted as its sibling, in the same document shell the SPA fallback uses. Route matching mirrors the client router exactly (exact pathname lookup, routes lowercased at build time), so unmatched paths, ineligible routes, and unknown assets behave byte-for-byte as they did before server rendering. Watch rebuilds rewrite both builds, and the server module is imported cache-busted by its file mtime, so a render can never be stale after an edit.
-- The delivered document boots through the standard runtime entry. On the first render the router looks for `script[type="application/wizz-state"]` beside the mount point; when present and the route has a hydratable build, it imports `hydrateComponent` and adopts the markup (the regular client module is not loaded at all). If the state payload is unreadable, the route has no hydratable build, or adoption fails, the server markup is dropped and the route mounts fresh — never a duplicate DOM. Client-side navigation and browser history always mount fresh.
+- When a document request matches a manifest route with a server module, the dev server renders it per request: `renderComponent()` HTML goes inside `#app` and the state script is emitted as its sibling, in the same document shell the SPA fallback uses. Route matching mirrors the client router exactly (exact pathname lookup, routes lowercased at build time), so ineligible routes and unknown assets behave byte-for-byte as they did before server rendering. Unmatched paths do too unless the project has a `src/Error.wizz`, which the manifest advertises in its `errorModule` export and the server renders with 404 ([The error page](#the-error-page)). Watch rebuilds rewrite both builds, and the server module is imported cache-busted by its file mtime, so a render can never be stale after an edit.
+- Files in `public/` are served from source before the `dist/` lookup, under the build's refusal rules ([Static files](#static-files)), so a public file can never shadow a compiled module, a route, or the shell.
+- The delivered document boots through the standard runtime entry. On the first render the router looks for `script[type="application/wizz-state"]` beside the mount point; when present and the route has a hydratable build, it imports `hydrateComponent` and adopts the markup (the regular client module is not loaded at all). If the state payload is unreadable, the route has no hydratable build, or adoption fails, the server markup is dropped (with its `<!--wizz:head-start-->…<!--wizz:head-end-->` run in the head) and the route mounts fresh — never a duplicate DOM or head. Client-side navigation and browser history always mount fresh.
 
 `scripts/ssr-demo.js` remains a standalone reference for application-owned delivery of the same recipe (for example from your own Node backend).
 

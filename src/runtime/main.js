@@ -1,5 +1,5 @@
 import { createRouter } from './router.js';
-import { pageModules } from './routes.js';
+import { pageModules, errorModule } from './routes.js';
 
 const target = document.getElementById('app');
 
@@ -20,5 +20,24 @@ const hydratableRoutes = Object.fromEntries(
     .map(({ routePath, hydratableModulePath }) => [routePath, () => import(hydratableModulePath)])
 );
 
-const router = createRouter({ routes, hydratableRoutes, target, window, document });
+// The optional author error page (src/Error.wizz): mounted for an unmatched
+// path (404) and when a route fails to load or mount (500).
+const errorPage = errorModule
+  ? {
+      load: () => import(errorModule.modulePath),
+      loadHydratable: errorModule.hydratableModulePath ? () => import(errorModule.hydratableModulePath) : null
+    }
+  : null;
+
+// A route that fails to load or mount is handled by the router (the error
+// page shows); the failure is still reported for debugging.
+const router = createRouter({
+  routes,
+  hydratableRoutes,
+  errorPage,
+  onError: (error) => console.error('[wizz] Route failed:', error),
+  target,
+  window,
+  document
+});
 void router.render();

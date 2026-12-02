@@ -20,6 +20,8 @@ const INDEX_HTML = `<!DOCTYPE html>
   <!-- Tints the mobile browser UI to match the page background. -->
   <meta name="theme-color" content="#0b0f14">
   <title>wizz.js App</title>
+  <!-- Served from public/favicon.svg, copied into dist/ as is. -->
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <!-- Import the stylesheet App.css -->
   <link rel="stylesheet" href="./App.css">
 </head>
@@ -758,6 +760,41 @@ Builds the project, serves it at http://localhost:3000, and watches src/**/*.wiz
 
 `;
 
+// Milestone 27 step 2: both templates ship a favicon in public/, so a new
+// project's browser console has no /favicon.ico 404. A lightning bolt in the
+// sample's amber on graphite; plain SVG, so it scales and stays tiny.
+const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect width="32" height="32" rx="7" fill="#0b0f14"/>
+  <path d="M18.5 3 7 18h7.5L12 29l12.5-16H17z" fill="#facc15"/>
+</svg>
+`;
+
+// Milestone 27 step 1: the sample's error page. Its root is the Layout, so
+// it looks like the Home page; it branches on status with {#if}.
+const ERROR_WIZZ = `<script>
+  // The error page. wizz dev and the node adapter render it for a path that
+  // matches no page (status 404) and for a request that fails outright
+  // (status 500); the router mounts it in the browser too. The message is
+  // a fixed text per status, never the error's detail.
+  import Layout from "./components/Layout.wizz";
+
+  export let status = 404;
+  export let message = "Page not found";
+</script>
+
+<wizz:head>
+  <title>{status} - wizz.js</title>
+</wizz:head>
+
+<Layout title={message}>
+  {#if status === 404}
+    <p>There is no page at this address. Check the link, or start again from the start page.</p>
+  {:else}
+    <p>Something went wrong on our side. Try again in a moment.</p>
+  {/if}
+</Layout>
+`;
+
 const SAMPLE_README_BODY = `## Build
 
     wizz build
@@ -767,8 +804,10 @@ Writes the production build to dist/: compiled component modules, the copied run
 ## Project layout
 
     index.html                   Document shell
+    public/favicon.svg           Static file, served at /favicon.svg (public/ is copied as is)
     App.css                      Global design tokens and landing-page layout
     src/App.wizz                 Landing page (served at /)
+    src/Error.wizz               Error page for unknown paths (404) and failures (500)
     src/pages/Home.wizz          Routed page (served at /home) whose root is the Layout
     src/components/Counter.wizz  Imported component with persistent state
     src/components/Card.wizz     Imported component
@@ -860,6 +899,8 @@ const BARE_INDEX_HTML = `<!DOCTYPE html>
   <!-- Mobile devices must render at CSS-pixel width, or everything zooms out. -->
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>wizz.js App</title>
+  <!-- Served from public/favicon.svg, copied into dist/ as is. -->
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 </head>
 <body>
   <div id="app"></div>
@@ -888,6 +929,7 @@ Writes the production build to dist/: compiled component modules and the copied 
 ## Project layout
 
     index.html                   Document shell
+    public/favicon.svg           Static file, served at /favicon.svg (public/ is copied as is)
     src/App.wizz                 Start page (served at /)
 
 ## Growing the project
@@ -900,6 +942,8 @@ Everything below is optional; add each piece when you need it.
                                  index.html and link it from the shell with
                                  <link rel="stylesheet" href="./App.css">
     src/server/api/hello.js      Server API handler (served at /api/hello)
+    src/Error.wizz               Error page for unknown paths and failures,
+                                 receiving export let status and message
 
 Scripts inside .wizz files compile to browser modules — anything they use,
 including an API key, is visible to everyone. Code that must stay
@@ -921,7 +965,9 @@ const TEMPLATE_SETS = Object.freeze(Object.assign(Object.create(null), {
     'README.md': SAMPLE_README_MD,
     'index.html': INDEX_HTML,
     'App.css': APP_CSS,
+    'public/favicon.svg': FAVICON_SVG,
     'src/App.wizz': APP_WIZZ,
+    'src/Error.wizz': ERROR_WIZZ,
     'src/pages/Home.wizz': HOME_WIZZ,
     'src/components/Counter.wizz': COUNTER_WIZZ,
     'src/components/Card.wizz': CARD_WIZZ,
@@ -932,6 +978,7 @@ const TEMPLATE_SETS = Object.freeze(Object.assign(Object.create(null), {
   bare: Object.freeze({
     'README.md': BARE_README_MD,
     'index.html': BARE_INDEX_HTML,
+    'public/favicon.svg': FAVICON_SVG,
     'src/App.wizz': BARE_APP_WIZZ
   })
 }));

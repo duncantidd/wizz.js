@@ -1033,7 +1033,11 @@ function generateHydrationFunction(templateAST, componentImports = [], headBlock
   }
 
   builder.add('  if (__wizzProblems.length > 0) {').indent();
-  builder.add("    console.warn('[wizz] hydration mismatch: ' + __wizzProblems.join('; ') + '. Falling back to client rendering.');");
+  // Under quietConsole (wizz build --compact) the fallback below still runs;
+  // only the development message goes.
+  if (options.quietConsole !== true) {
+    builder.add("    console.warn('[wizz] hydration mismatch: ' + __wizzProblems.join('; ') + '. Falling back to client rendering.');");
+  }
   if (headActive) {
     // A failed adoption must leave no head fragments behind: the fresh mount
     // re-applies this component's head, so adopted slices are released and

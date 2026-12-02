@@ -11,6 +11,93 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed — A quiet browser console in production builds (milestone 27, step 3; output 1.17.0 → 1.18.0, compiler 1.31.0 unchanged)
+
+- `compile()` and `compileServer()` accept an additive `quietConsole` option, and `wizz build --compact` sets it on every client, hydratable, and server compile. Generated modules then carry no `[wizz]` development warnings:
+  - the duplicate-`<title>` `console.warn` in `__wizzApplyHead` and `__wizzClaimHead`, together with the lookups that only fed it;
+  - the hydration-mismatch `console.warn` in the adoption walk.
+- What those warnings reported still happens: the most recently mounted title wins, and a mismatch clears the mount point and falls back to a client mount.
+- Quiet output also carries no `data-wizz-loc` source locations, in client nodes or in server-rendered head markup. Only the warnings read them, and `wizz build` passes the absolute input path, so a production page used to name the build machine's directories (`data-wizz-loc="/home/…/src/App.wizz:25:3"`).
+- How it works: the head helpers mark their development-only lines with `// wizz:dev-start` and `// wizz:dev-end`. A normal compile drops only the marker lines, so its output is byte-identical to output 1.17.0 apart from the banner. A quiet compile drops each marked region whole, and a marker left unconsumed is an internal error. This is a generator option, not a compactor step: the compactor and its token-for-token re-check are untouched.
+- A normal `wizz build` and `wizz dev` keep every warning and location.
+- Kept on purpose:
+  - `main.js`'s `[wizz] Route failed:` report. It is a real failure, not a development warning, and the browser console is the only place a client-side failure shows.
+  - The server-side `console.error` in `dist/server.mjs` and the dev server.
+- Router: `render()` never rejects, so neither `main.js`'s un-awaited first render nor a popstate render can log `Uncaught (in promise)`. A component whose `destroy()` throws, for example from an `onDestroy` hook, is reported through `onError`, and the mount point is cleared before the next view mounts. Before, the rejection escaped and the next view never mounted. Any other failure outside the handled paths goes to `onError` as well.
+- Tests:
+  - generator: normal output keeps both title warnings and has no markers; quiet output has no `console.`, markers, locations, or paths, and keeps latest-title-wins when mounted; head-free quiet output is identical to normal; a quiet hydration mismatch still falls back to a reactive mount, silently.
+  - `compile` and `compileServer` forward the option, opting in only on `true`.
+  - router: a throwing `destroy()`, and a failure that escapes the handled paths, through `navigate` and popstate, with no unhandled rejection.
+  - build: compact output has no `console.warn`, no `data-wizz-loc`, and no build directory, while the readable build keeps them and the server and route-failure logs stay.
+  - `test/compactBuild.test.js` now proves compact equals readable apart from the removed locations.
+
+### Added — A `public/` directory for static files (milestone 27, step 2; compiler 1.31.0, unchanged)
+
+- Files in `public/`, beside the located `index.html` shell, are copied into the `dist/` root byte for byte, nested paths included, after the shell. `--compact` copies them unchanged too. A project without a shell copies none, and a project without `public/` builds exactly as before.
+- New `scripts/publicFiles.js` (shipped in the package and the local install) holds the shared rules: `findPublicDirectory`, `listPublicFiles`, `publicPathRefusal`, `collectBuildOwnedPaths`, and `requestPathToPublicPath`.
+- Collisions fail the build as counted failures, never throws. Each names both paths (`Public file <public/x> collides with <dist/x>: <reason>.`), and no public file is copied when any is refused. Refused paths, compared case-insensitively:
+  - the build-written root files `index.html`, `App.css`, `wizz.css`, `package.json`, `server.mjs`;
+  - the trees `runtime/`, `components/`, `pages/`, `api/`, `_wizz/`;
+  - `server/`, with its own reason, because `/server/**` is never served;
+  - every module and map compiled from a `.wizz` file (`.js`, `.server.js`, `.hydrate.js`, and their `.map`s), and every non-root page route path (`public/home` against `/home`).
+- `--json` reports each refusal as an uncoded error record with `file: null`.
+- An output directory that equals, contains, or sits inside `public/` (for example `wizz build components public`), or an input directory that is `public/`, fails the build with a single refusal. Before, a later build would have read its own output as public files.
+- Dotfiles and dot-directories (`.env`, `.DS_Store`, `.well-known/`) are never copied or served. A symlink that resolves outside `public/`, or that dangles, is skipped with `Note: skipped public/<path>: <reason>.` A symlink inside `public/` is copied as its target, and a directory loop terminates.
+- `wizz dev` serves public files from source on each request, so edits and new files show without a rebuild. A request reaches `public/` only when every decoded segment is a plain name and the path passes the build's refusal rules against the owned paths, which are recomputed after every rebuild. Its canonical path must also stay inside `public/`. A public `.html` file gets the reload script. A public file never shadows a compiled module, a route, or the shell.
+- The node adapter host serves the copies from `dist/` through its existing static path.
+- `wizz init` writes `public/favicon.svg` (an amber bolt) and a `<link rel="icon" type="image/svg+xml" href="/favicon.svg">` in both shells. The sample template also writes `src/Error.wizz`, a styled 404 and 500 page inside `Layout`.
+- MCP: `project_overview` reports `publicFiles` (`{ directory, files, skipped, refused }` or `null`), and `dev_workflow` documents the convention. `language_contract` is unchanged.
+- Review fixes, before merge:
+  - Refusals now hold across file and directory kinds, because a file and a directory cannot share a path. A root *file* named after a reserved tree (`public/runtime`, `public/api`), a public file where the build writes modules into a directory (`public/widgets` beside `src/widgets/Chart.wizz`), and a public *directory* below a build-written file (`public/index.html/x`, `public/App.js/x`) are counted refusals. Before, they threw `EISDIR`, `ENOTDIR`, or `EEXIST` out of `buildProject`, crashing `--json` and dev rebuilds. A file `public/api` also copied to `dist/api` and shadowed `GET /api`. `collectBuildOwnedPaths` now returns `{ files, directories, routes }`: an owned file refuses every path at or below it, an owned directory refuses a file of its path, and a route refuses its exact path only.
+  - A symlink inside `public/` that resolves to a dot entry (`public/leak.txt -> .env`) is skipped with a note, and the dev server refuses it through the new shared `resolvePublicSource()`. Before, it shipped `.env` as `dist/leak.txt`. The dev server types a public symlink by the requested name, the name the build copies it under.
+  - `project_overview` no longer says refused public files are copied: the summary reads `N files; K refused, so the build fails and copies none: …`.
+- Tests:
+  - `scripts/publicFiles.test.js`: listing, symlinks, refusals, owned paths, and request mapping.
+  - `build.test.js`: byte-identical binary and compact copies, every collision class, `public/server`, the JSON record, symlink escapes, shell-less builds, the overlap refusals, adapter serving, and every file-vs-directory collision as a counted failure on a first and a second build, in prose and `--json` mode.
+  - `test/dev.test.js`: source serving with live edits, the HTML reload script, dotfiles and encoded traversal, no shadowing of modules, routes, or the shell, and escaping symlinks.
+
+### Added — An author error page with real status codes (milestone 27, step 1; compiler 1.30.0 → 1.31.0)
+
+- An optional `src/Error.wizz`, beside `App.wizz`, is the project's error page. It receives `export let status` and `export let message` and is never routed: `src/pages/error.wizz` keeps `/error`. The match is exact and case-sensitive.
+- `dist/runtime/routes.js` gains an additive `export const errorModule = { filePath, modulePath, serverModulePath, hydratableModulePath }` (or `null`). The server paths are `null` when the page fails the server gate, as for pages.
+- `wizz dev` and the node adapter host (`dist/server.mjs`) answer an extensionless path that matches no page with **404** and the server-rendered error page (`status: 404`, `message: "Page not found"`, with its state script and head). A request that fails outright answers **500** with the error page (`status: 500`, `message: "Something went wrong"`) instead of plain text. Messages are fixed per status and never carry error detail, which is logged server-side only.
+- Unchanged: registered routes that are not server-renderable, and routes whose server render throws, keep the 200 shell. So do unknown paths in projects without `Error.wizz`, byte for byte. Unmatched `/api/**` paths keep their 404 JSON, and missing assets keep their plain-text 404.
+- No recursion: when the error page itself fails, a 500 answers `Internal server error` and a 404 answers the shell with status 404. Both failures are logged. A client-only error page also gets the 404 shell, for the router to mount.
+- The client router (`createRouter`) takes `errorPage: { load, loadHydratable }` and `onError`. It mounts the error page with the same props for an unmatched path, hydrating delivered markup on the first load. It mounts the page with `status: 500` when a route import rejects or its mount throws, after clearing whatever a failed mount left behind. It falls back to a bare `<main>` text view (`Not found` or `Something went wrong`) when there is no error page or the page fails too. `main.js` wires both, so a failed route reports `[wizz] Route failed:` instead of an unhandled rejection.
+- Fixed: `router.destroy()` now abandons a render still awaiting its import. Before, that render could mount after teardown.
+- Review fixes, before merge:
+  - Both servers mark a rendered error page's state script with `data-wizz-status="404"` or `"500"`. The router reads it before the route table. Before, a delivered 500 on a registered route (`/home`) was overwritten by that route, and one on an unknown path was replaced by the 404 page. Each came with a hydration-mismatch warning. Page deliveries stay unmarked, and any other status value is ignored.
+  - `readRouteTable()` and `readErrorEntry()` in `scripts/dev.js` find the `errorModule` export with a whitespace-tolerant pattern, taking the last match. Before, they missed the export in a `--compact` manifest (`];export const errorModule={…}`) and silently dropped the error page. A page path containing the boundary text can no longer truncate the page array either.
+  - When the router drops delivered markup without hydrating it (an unreadable payload, a failed hydratable import, or a route or error page that mounts fresh), it also removes the delivered `<!--wizz:head-start-->…<!--wizz:head-end-->` run. Before, the run stayed in `document.head` beside the fresh mount's own head nodes.
+  - Route lookups in the router are own-property only, so a pathname such as `constructor` never resolves to an `Object.prototype` member.
+- MCP: `project_overview` reports `errorPage`, and `dev_workflow` documents the convention. `language_contract` is unchanged, because this is a project convention, not component syntax.
+- Tests: manifest shape (eligible, client-only, compact, case and nesting); dev-server and spawned-adapter 404 and 500 responses; secret detail never reaching the client; error-page failure fallbacks; byte-identical responses without `Error.wizz`; unchanged API and asset misses; router mount, hydration, the 500 page, half-mounted cleanup, no retry, and teardown; and a real dev-server 404 that hydrates with the router's props and creates zero nodes.
+
+### Docs — Milestone 27 planned (production error pages, static files, a quiet console); agent milestones renumbered
+
+- `ROADMAP.md` gains a new milestone 27 with three steps:
+  - an optional `src/Error.wizz` error page, rendered with real 404 and 500 status codes by the dev server and the node adapter, and by the client router for unmatched paths and failed route loads
+  - a `public/` directory copied into `dist/` as is, for favicons and other static files
+  - `--compact` builds that omit the `[wizz]` development warnings from generated modules, so the browser console stays quiet in production
+- It came from preparing the documentation site for production. There, unknown URLs answer 200 with a bare "Not found", and the missing favicon logs a 404 on every page.
+- The agent verification loop moves from milestone 27 to 28, and the static checks for the Silent rows move from 28 to 29. Cross-references are updated. The planning entry below keeps its original numbers.
+- Planning only: no code or version changes.
+
+### Docs — Milestones 27 and 28 planned (agent verification loop, static checks for the Silent rows)
+
+- `ROADMAP.md` gains milestone 27, which plans eleven steps:
+  - a shared minimal DOM with a selector matcher
+  - the MCP tools `read_project_file` (always refuses `.env*`), `patch_component` (exact-match edits or diagnostic fixes, compile-gated), `render_component`, `simulate_component`, and `dev_status`
+  - component signatures in `project_overview`
+  - diagnostic `hint`/`fix` fields
+  - `explain_diagnostic` and `wizz explain`
+  - `wizz check [--strict]` as a no-emit full build
+  - agent entry points for app authors (`AGENTS.md` split by audience and scaffolded by `wizz init`, plus `llms.txt`)
+- Render and simulate build the import closure into a temp directory, because a bare `compileServer()` rejects child tags with WIZZ-G020 and returns no warnings. They run behind a new `--allow-exec` opt-in, in a child process that may read only that temp build and the Wizz runtime. The opt-in fails closed when the running Node has no permission model.
+- Milestone 28 plans the first `WIZZ-A###` cross-component warnings (undeclared props, content passed to a slot-less child, and unresolved imports) plus WIZZ-G028 for `{#if}`/`{#each}` expressions that read only `const` values.
+- Framework Feedback entry 5 records outer state read inside `{#each}` rows, with re-rendering rows on outer-state change as the candidate fix.
+- Planning only: no code or version changes. Revised after an external review of the first draft.
+
 ### Added — Component Tags at the Template Root (milestone 25, step 4; compiler 1.29.1 → 1.30.0, syntax 1.9.0 → 1.10.0, output 1.16.0 → 1.17.0)
 
 #### Versions

@@ -327,14 +327,40 @@
 // the new root structure. Templates with an element root are byte-identical
 // apart from the version banner.
 //
+// compiler 1.31.0 / syntax 1.10.0 / output 1.17.0: milestone 27 step 1, the
+// author error page. `src/Error.wizz` is a new project file convention: it
+// never gets a route, and the route manifest (runtime/routes.js) gains an
+// additive `errorModule` export. The dev server and the node adapter answer
+// an unmatched page with 404 and the rendered page, and a top-level failure
+// with 500; the client router mounts or hydrates it for an unmatched path
+// and a failed route load. No parser or generated-module change, so syntax
+// and output hold: modules differ only in the version banner. Milestone 27
+// ships as one release, so step 2 (the public/ directory: files beside the
+// document shell copied into the dist root byte for byte, served from
+// source by the dev server, collisions failing the build) stays on 1.31.0:
+// a build and CLI change with no parser or generated-module change.
+//
+// compiler 1.31.0 / syntax 1.10.0 / output 1.18.0: milestone 27 step 3, a
+// quiet browser console in production builds. compile() and compileServer()
+// accept an additive `quietConsole` option, which `wizz build --compact`
+// sets: the generated module carries no `[wizz]` development warnings (the
+// duplicate-<title> and hydration-mismatch console.warn) and no
+// `data-wizz-loc` source locations, which only those warnings read, in
+// client, hydratable, and server output alike. The surface and the runtime
+// behavior are unchanged: the latest title still wins and a mismatch still
+// falls back to a client mount. Without the option, output is byte-identical
+// to output 1.17.0 apart from the version banner. Output minor: a new
+// generated variant. The compiler stays on 1.31.0 because milestone 27 ships
+// as one release.
+//
 // Bump rules: a breaking change to a contract bumps its major version and the
 // compiler's major version. Additive capabilities bump the affected minor
 // version. Fixes bump patch versions. The contract test in version.test.js
 // pins the current values so a bump can only happen deliberately.
 const VERSIONS = Object.freeze({
-  compiler: '1.30.0',
+  compiler: '1.31.0',
   syntax: '1.10.0',
-  output: '1.17.0'
+  output: '1.18.0'
 });
 
 module.exports = { VERSIONS };

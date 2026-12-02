@@ -10,6 +10,7 @@ const {
   createRequestHandler,
   createSourceSnapshot,
   injectReloadScript,
+  readErrorEntry,
   readRouteTable,
   resolveBindHost,
   startDevelopmentServer,
@@ -1550,4 +1551,392 @@ test('serves static files from the output directory with their content type', as
   assert.equal((await fetch(url + '/SITEMAP.XML')).headers.get('content-type'), 'application/octet-stream');
   // A missing .xml file is a 404, not the document shell.
   assert.equal((await fetch(url + '/missing.xml')).status, 404);
+});
+
+// Milestone 27 step 1: the author error page in the development server.
+const ERROR_PAGE = [
+  '<script>',
+  'export let status = 0;',
+  "export let message = '';",
+  '</script>',
+  '<wizz:head><title>Error {status}</title></wizz:head>',
+  '<main class="error"><h1>{status}</h1><p>{message}</p></main>'
+].join('\n');
+const ERROR_SHELL = '<!doctype html><html><head><title>t</title></head><body><div id="app"></div></body></html>';
+
+function createErrorPageProject(t, files) {
+  const projectDirectory = createTemporaryDirectory();
+  t.after(() => fs.rmSync(projectDirectory, { recursive: true, force: true }));
+  writeFile(path.join(projectDirectory, 'index.html'), ERROR_SHELL);
+  writeFile(path.join(projectDirectory, 'src', 'App.wizz'), '<main><p>Home</p></main>');
+  for (const [name, source] of Object.entries(files)) {
+    writeFile(path.join(projectDirectory, 'src', name), source);
+  }
+  return projectDirectory;
+}
+
+async function startProject(t, projectDirectory, logger = createLogger()) {
+  const developmentServer = startDevelopmentServer({ projectDirectory, port: 0, logger });
+  t.after(() => developmentServer.close());
+  return developmentServer.listen();
+}
+
+async function serveHandler(t, handler) {
+  const server = require('node:http').createServer(handler);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+test('an unknown page answers 404 with the server-rendered error page and its state', async (t) => {
+  const projectDirectory = createErrorPageProject(t, {
+    'Error.wizz': ERROR_PAGE,
+    'pages/error.wizz': '<main><p>The error route</p></main>',
+    'pages/client.wizz': '<script>\nimport Ghost from "../components/Ghost.wizz";\n</script><main><Ghost /></main>',
+    'server/api/health.js': 'export default function () { return { ok: true }; }\n'
+  });
+  const url = await startProject(t, projectDirectory);
+
+  const missing = await fetch(`${url}/no-such-page`);
+  assert.equal(missing.status, 404);
+  assert.match(missing.headers.get('content-type') || '', /text\/html/);
+  const html = await missing.text();
+  assert.match(html, /<div id="app"><main class="error"[^>]*><h1[^>]*>404<\/h1><p[^>]*>Page not found<\/p><\/main><\/div>\n {2}<script type="application\/wizz-state" data-wizz-status="404">/);
+  assert.match(html, /<!--wizz:head-start--><title[^>]*>Error 404<\/title>/);
+  assert.match(html, /\/_wizz\/reload/);
+
+  // `pages/error.wizz` keeps its own /error route; it never collides.
+  const errorRoute = await fetch(`${url}/error`);
+  assert.equal(errorRoute.status, 200);
+  assert.match(await errorRoute.text(), /The error route/);
+
+  // A registered client-only route keeps the 200 shell.
+  const clientOnly = await fetch(`${url}/client`);
+  assert.equal(clientOnly.status, 200);
+  assert.equal(await clientOnly.text(), injectReloadScript(ERROR_SHELL));
+
+  // API misses and asset misses are unchanged.
+  const apiMiss = await fetch(`${url}/api/missing`);
+  assert.equal(apiMiss.status, 404);
+  assert.match(apiMiss.headers.get('content-type') || '', /application\/json/);
+  const assetMiss = await fetch(`${url}/missing.png`);
+  assert.equal(assetMiss.status, 404);
+  assert.equal(await assetMiss.text(), 'Not found');
+});
+
+test('without Error.wizz unknown pages keep the 200 shell byte for byte', async (t) => {
+  const projectDirectory = createErrorPageProject(t, {});
+  const url = await startProject(t, projectDirectory);
+  const missing = await fetch(`${url}/no-such-page`);
+  assert.equal(missing.status, 200);
+  assert.equal(await missing.text(), injectReloadScript(ERROR_SHELL));
+});
+
+test('a client-only error page answers 404 with the shell for the router to mount', async (t) => {
+  const projectDirectory = createErrorPageProject(t, {
+    'Error.wizz': '<script>\nimport Ghost from "./components/Ghost.wizz";\nexport let status = 0;\n</script><main>{status}<Ghost /></main>'
+  });
+  const url = await startProject(t, projectDirectory);
+  const missing = await fetch(`${url}/no-such-page`);
+  assert.equal(missing.status, 404);
+  assert.equal(await missing.text(), injectReloadScript(ERROR_SHELL));
+});
+
+test('a request that fails outright answers 500 with the error page and logs only the detail', async (t) => {
+  const projectDirectory = createErrorPageProject(t, { 'Error.wizz': ERROR_PAGE });
+  await startProject(t, projectDirectory);
+  const logger = createLogger();
+  const url = await serveHandler(t, createRequestHandler(path.join(projectDirectory, 'dist'), {
+    logger,
+    getRouteTable() { throw new Error('route table exploded SECRET=/etc/shadow'); }
+  }));
+
+  const response = await fetch(`${url}/home`);
+  assert.equal(response.status, 500);
+  const html = await response.text();
+  assert.match(html, />500<\/h1><p[^>]*>Something went wrong<\/p>/);
+  assert.match(html, /<script type="application\/wizz-state" data-wizz-status="500">/);
+  assert.equal(html.includes('SECRET'), false);
+  assert.equal(html.includes('exploded'), false);
+  assert.equal(logger.errors.length, 1);
+  assert.match(logger.errors[0], /^Request failed for \/home: route table exploded SECRET/);
+});
+
+test('an error page that throws falls back to plain text for 500 and the shell for 404, never retried', async (t) => {
+  const projectDirectory = createErrorPageProject(t, { 'Error.wizz': ERROR_PAGE });
+  await startProject(t, projectDirectory);
+  const dist = path.join(projectDirectory, 'dist');
+  const brokenPath = path.join(dist, 'Broken.server.js');
+  writeFile(brokenPath, [
+    'globalThis.__wizzBrokenRenders = globalThis.__wizzBrokenRenders || 0;',
+    "export function renderComponent() { globalThis.__wizzBrokenRenders += 1; throw new Error('error page broke'); }",
+    "export function serializeInitialState() { return ''; }",
+    ''
+  ].join('\n'));
+  t.after(() => { delete globalThis.__wizzBrokenRenders; });
+  const errorEntry = { serverModulePath: brokenPath };
+
+  const failingLogger = createLogger();
+  const failingUrl = await serveHandler(t, createRequestHandler(dist, {
+    logger: failingLogger,
+    getErrorEntry: () => errorEntry,
+    getRouteTable() { throw new Error('outer failure'); }
+  }));
+  const failure = await fetch(`${failingUrl}/home`);
+  assert.equal(failure.status, 500);
+  assert.equal(await failure.text(), 'Internal server error');
+  assert.deepEqual(failingLogger.errors, [
+    'Request failed for /home: outer failure',
+    'Error page failed to render (500): error page broke'
+  ]);
+  assert.equal(globalThis.__wizzBrokenRenders, 1);
+
+  const notFoundLogger = createLogger();
+  const notFoundUrl = await serveHandler(t, createRequestHandler(dist, {
+    logger: notFoundLogger,
+    getErrorEntry: () => errorEntry,
+    getRouteTable: () => new Map()
+  }));
+  const missing = await fetch(`${notFoundUrl}/no-such-page`);
+  assert.equal(missing.status, 404);
+  assert.equal(await missing.text(), injectReloadScript(fs.readFileSync(path.join(dist, 'index.html'), 'utf8')));
+  assert.deepEqual(notFoundLogger.errors, ['Error page failed to render (404): error page broke']);
+  assert.equal(globalThis.__wizzBrokenRenders, 2);
+});
+
+test('without Error.wizz a failed request answers the plain-text 500', async (t) => {
+  const projectDirectory = createErrorPageProject(t, {});
+  await startProject(t, projectDirectory);
+  const url = await serveHandler(t, createRequestHandler(path.join(projectDirectory, 'dist'), {
+    logger: createLogger(),
+    getRouteTable() { throw new Error('boom'); }
+  }));
+  const response = await fetch(`${url}/home`);
+  assert.equal(response.status, 500);
+  assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8');
+  assert.equal(await response.text(), 'Internal server error');
+});
+
+test('readErrorEntry reads the manifest export and tolerates absence and damage', (t) => {
+  const dist = createTemporaryDirectory();
+  t.after(() => fs.rmSync(dist, { recursive: true, force: true }));
+  const manifestPath = path.join(dist, 'runtime', 'routes.js');
+  const pages = 'export const pageModules = [{"routePath":"/","serverModulePath":null}];\n';
+
+  assert.equal(readErrorEntry(dist), null);
+  writeFile(manifestPath, pages);
+  assert.equal(readErrorEntry(dist), null, 'a manifest from before the error page');
+  writeFile(manifestPath, `${pages}export const errorModule = null;\n`);
+  assert.equal(readErrorEntry(dist), null);
+  writeFile(manifestPath, `${pages}export const errorModule = {"serverModulePath":"../Error.server.js"};\n`);
+  assert.deepEqual(readErrorEntry(dist), { serverModulePath: path.join(dist, 'Error.server.js') });
+  writeFile(manifestPath, `${pages}export const errorModule = {"serverModulePath":null};\n`);
+  assert.deepEqual(readErrorEntry(dist), { serverModulePath: null });
+  writeFile(manifestPath, `${pages}export const errorModule = {broken`);
+  assert.equal(readErrorEntry(dist), null);
+  // The route table reads the page array before the error export, even when
+  // a path in the error entry carries a bracket.
+  writeFile(manifestPath, `${pages}export const errorModule = {"serverModulePath":"../[x].server.js"};\n`);
+  assert.deepEqual([...readRouteTable(dist).keys()], ['/']);
+});
+
+test('readErrorEntry and readRouteTable read a --compact manifest from a real build', (t) => {
+  const projectDirectory = createErrorPageProject(t, {
+    'Error.wizz': ERROR_PAGE,
+    'pages/about.wizz': '<main><p>About</p></main>'
+  });
+  const dist = path.join(projectDirectory, 'dist');
+  const { buildProject } = require('../build');
+  buildProject(path.join(projectDirectory, 'src'), dist, createLogger(), { compact: true });
+  const source = fs.readFileSync(path.join(dist, 'runtime', 'routes.js'), 'utf8');
+  // The compact boundary has no whitespace at all.
+  assert.match(source, /\];export const errorModule=\{/);
+
+  assert.deepEqual(readErrorEntry(dist), { serverModulePath: path.join(dist, 'Error.server.js') });
+  assert.deepEqual([...readRouteTable(dist).keys()], ['/', '/about']);
+});
+
+test('a page path containing the export boundary text cannot truncate the manifest', (t) => {
+  const dist = createTemporaryDirectory();
+  t.after(() => fs.rmSync(dist, { recursive: true, force: true }));
+  const { compactJs } = require('../src/compiler/compact');
+  // Only a page path can carry the pattern; the error entry's paths are fixed,
+  // so the last boundary is the real one. Both layouts are checked.
+  const pages = [{ routePath: '/odd', filePath: 'pages/x];export const errorModule={}.wizz', serverModulePath: null }];
+  const source = `export const pageModules = ${JSON.stringify(pages, null, 2)};\nexport const errorModule = {"serverModulePath":"../Error.server.js"};\n`;
+  for (const manifest of [source, compactJs(source)]) {
+    writeFile(path.join(dist, 'runtime', 'routes.js'), manifest);
+    assert.deepEqual([...readRouteTable(dist).keys()], ['/odd']);
+    assert.deepEqual(readErrorEntry(dist), { serverModulePath: path.join(dist, 'Error.server.js') });
+  }
+});
+
+test('a delivered 404 error page hydrates with the router props without recreating DOM', async (t) => {
+  // No head block here: this test's minimal document has no head surface.
+  const projectDirectory = createErrorPageProject(t, {
+    'Error.wizz': "<script>\nexport let status = 0;\nexport let message = '';\n</script><main><h1>{status}</h1><p>{message}</p></main>"
+  });
+  writeFile(path.join(projectDirectory, 'package.json'), '{"type":"module"}');
+  const url = await startProject(t, projectDirectory);
+
+  const delivered = await (await fetch(`${url}/no-such-page`)).text();
+  const markupMatch = /<div id="app">([\s\S]*?)<\/div>\n {2}<script type="application\/wizz-state" data-wizz-status="404">/.exec(delivered);
+  assert.ok(markupMatch);
+  const state = JSON.parse(/<script type="application\/wizz-state" data-wizz-status="404">(.*?)<\/script>/.exec(delivered)[1]);
+
+  const document = createHydrationDocument();
+  const originalDocument = global.document;
+  global.document = document;
+  t.after(() => { global.document = originalDocument; });
+  const hydratePath = path.join(projectDirectory, 'dist', 'Error.hydrate.js');
+  const hydrateModule = await import(`${pathToFileURL(hydratePath).href}?v=${fs.statSync(hydratePath).mtimeMs}`);
+
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(message);
+  t.after(() => { console.warn = originalWarn; });
+
+  const metricsBefore = { ...document.metrics };
+  const target = document.makeElement('div');
+  for (const node of parseDeliveredMarkup(markupMatch[1], document)) target.appendChild(node);
+
+  // The router's 404 props, exactly.
+  const component = hydrateModule.hydrateComponent(target, { status: 404, message: 'Page not found' }, state);
+  assert.deepEqual(
+    { elements: document.metrics.elements - metricsBefore.elements, textNodes: document.metrics.textNodes - metricsBefore.textNodes },
+    { elements: 0, textNodes: 0 }
+  );
+  assert.equal(warnings.length, 0);
+  component.destroy();
+  assert.equal(target.childNodes.length, 0);
+});
+
+// Milestone 27 step 2: the public/ directory in the development server.
+function createPublicDevProject(t, publicFiles, sourceFiles = {}) {
+  const projectDirectory = createErrorPageProject(t, sourceFiles);
+  for (const [name, contents] of Object.entries(publicFiles)) {
+    writeFile(path.join(projectDirectory, 'public', ...name.split('/')), contents);
+  }
+  return projectDirectory;
+}
+
+test('public files are served from source, and an edit shows without a rebuild', async (t) => {
+  const projectDirectory = createPublicDevProject(t, {
+    'favicon.svg': '<svg/>',
+    'images/logo.svg': '<svg id="a"/>',
+    'robots.txt': 'User-agent: *\n'
+  });
+  const url = await startProject(t, projectDirectory);
+
+  const favicon = await fetch(`${url}/favicon.svg`);
+  assert.equal(favicon.status, 200);
+  assert.equal(favicon.headers.get('content-type'), 'image/svg+xml');
+  assert.equal(await favicon.text(), '<svg/>');
+  assert.equal(await (await fetch(`${url}/robots.txt`)).text(), 'User-agent: *\n');
+
+  // Edited and added files are read from public/ on each request.
+  writeFile(path.join(projectDirectory, 'public', 'images', 'logo.svg'), '<svg id="b"/>');
+  writeFile(path.join(projectDirectory, 'public', 'added.txt'), 'new');
+  assert.equal(await (await fetch(`${url}/images/logo.svg`)).text(), '<svg id="b"/>');
+  assert.equal(await (await fetch(`${url}/added.txt`)).text(), 'new');
+  // A URL-encoded name resolves to the same file.
+  assert.equal(await (await fetch(`${url}/%61dded.txt`)).text(), 'new');
+});
+
+test('a public .html file gets the reload script, other text files do not', async (t) => {
+  const projectDirectory = createPublicDevProject(t, {
+    'about/team.html': '<!doctype html><html><body><p>Team</p></body></html>',
+    'notes.txt': '</body>'
+  });
+  const url = await startProject(t, projectDirectory);
+  const page = await fetch(`${url}/about/team.html`);
+  assert.match(page.headers.get('content-type') || '', /text\/html/);
+  assert.equal(await page.text(), injectReloadScript('<!doctype html><html><body><p>Team</p></body></html>'));
+  assert.equal(await (await fetch(`${url}/notes.txt`)).text(), '</body>');
+});
+
+test('public dotfiles, encoded traversal, and public/server are never served', async (t) => {
+  const projectDirectory = createPublicDevProject(t, {
+    '.env': 'SECRET=1',
+    '.well-known/security.txt': 'Contact: x',
+    'server/notes.txt': 'private',
+    'ok.txt': 'ok'
+  });
+  writeFile(path.join(projectDirectory, 'outside.txt'), 'outside');
+  const url = await startProject(t, projectDirectory);
+
+  for (const requestPath of [
+    '/.env', '/%2eenv', '/.well-known/security.txt', '/server/notes.txt',
+    '/..%2foutside.txt', '/%2e%2e/outside.txt', '/ok.txt%00', '/..%5coutside.txt'
+  ]) {
+    const response = await fetch(url + requestPath);
+    const body = await response.text();
+    assert.doesNotMatch(body, /SECRET|Contact|private|outside/, requestPath);
+  }
+  assert.equal(await (await fetch(`${url}/ok.txt`)).text(), 'ok');
+});
+
+test('a public file never shadows a compiled module, a route, or the shell', async (t) => {
+  const projectDirectory = createPublicDevProject(t, {
+    'App.js': 'public shadow',
+    'home': 'public shadow',
+    'index.html': 'public shadow',
+    'runtime/main.js': 'public shadow'
+  }, { 'pages/home.wizz': '<main><p>Home route</p></main>' });
+  const logger = createLogger();
+  const url = await startProject(t, projectDirectory, logger);
+
+  // The build reports every collision and copies nothing.
+  assert.ok(logger.errors.some((message) => /Public file .*App\.js collides/.test(message)));
+  assert.equal(fs.existsSync(path.join(projectDirectory, 'dist', 'home')), false);
+
+  const moduleResponse = await fetch(`${url}/App.js`);
+  assert.doesNotMatch(await moduleResponse.text(), /public shadow/);
+  assert.match(await (await fetch(`${url}/home`)).text(), /Home route/);
+  assert.doesNotMatch(await (await fetch(`${url}/`)).text(), /public shadow/);
+  assert.doesNotMatch(await (await fetch(`${url}/runtime/main.js`)).text(), /public shadow/);
+});
+
+test('a public symlink escaping public/ is not served', async (t) => {
+  const projectDirectory = createPublicDevProject(t, { 'ok.txt': 'ok' });
+  writeFile(path.join(projectDirectory, 'secret.txt'), 'outside');
+  try {
+    fs.symlinkSync(path.join(projectDirectory, 'secret.txt'), path.join(projectDirectory, 'public', 'escape.txt'));
+  } catch (error) {
+    t.skip(`symlinks unavailable: ${error.code}`);
+    return;
+  }
+  const url = await startProject(t, projectDirectory);
+  const response = await fetch(`${url}/escape.txt`);
+  assert.equal(response.status, 404);
+  assert.doesNotMatch(await response.text(), /outside/);
+});
+
+test('without a public directory static serving is unchanged', async (t) => {
+  const projectDirectory = createPublicDevProject(t, {});
+  const url = await startProject(t, projectDirectory);
+  assert.equal((await fetch(`${url}/favicon.svg`)).status, 404);
+});
+
+test('a public file named api never shadows GET /api, and a dotfile symlink is not served', async (t) => {
+  const projectDirectory = createPublicDevProject(t, { 'api': 'public shadow', '.env': 'SECRET=1', 'ok.txt': 'ok' }, {
+    'server/api/index.js': 'export default function () { return { ok: true }; }\n'
+  });
+  let linked = true;
+  try {
+    fs.symlinkSync(path.join(projectDirectory, 'public', '.env'), path.join(projectDirectory, 'public', 'leak.txt'));
+  } catch {
+    linked = false;
+  }
+  const logger = createLogger();
+  const url = await startProject(t, projectDirectory, logger);
+  assert.ok(logger.errors.some((message) => /Public file .*api collides .*api\/ is reserved for server API routes/.test(message)));
+
+  const api = await fetch(`${url}/api`);
+  assert.equal(api.status, 200);
+  assert.deepEqual(await api.json(), { ok: true });
+  if (linked) {
+    const leak = await fetch(`${url}/leak.txt`);
+    assert.doesNotMatch(await leak.text(), /SECRET/);
+  }
 });

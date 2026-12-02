@@ -2,7 +2,14 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { buildProject, discoverWizzFiles } = require('../build');
+const { buildProject, collectOwnedOutputPaths, discoverWizzFiles, findDocumentShell } = require('../build');
+const {
+  collectBuildOwnedPaths,
+  findPublicDirectory,
+  publicPathRefusal,
+  requestPathToPublicPath,
+  resolvePublicSource
+} = require('./publicFiles');
 const {
   API_ROUTE_PREFIX,
   createApiRequestContext,
@@ -107,12 +114,38 @@ function buildApplication(inputDirectory, outputDirectory, projectDirectory, log
 // document request keeps route eligibility in lockstep with the build that
 // produced it: after a watch rebuild the new manifest is served immediately
 // and the previous build's server modules can never be rendered again.
-function readRouteTable(outputDirectory) {
+// Milestone 27 appends `export const errorModule = <JSON>;` after the page
+// array, so the array is searched for only before that export. The boundary
+// tolerates any whitespace, because a --compact manifest has none
+// (`];export const errorModule={...};`), and the LAST match is the real one:
+// the error entry's own paths are fixed (`Error.wizz`, `../Error.js`, ...),
+// so only a page path, which comes earlier, could ever contain the pattern.
+const ERROR_MODULE_EXPORT_PATTERN = /\];\s*export\s+const\s+errorModule\s*=\s*/g;
+
+function readManifestSource(outputDirectory) {
   const manifestPath = path.join(path.resolve(outputDirectory), 'runtime', 'routes.js');
   if (!fs.existsSync(manifestPath)) return null;
+  return fs.readFileSync(manifestPath, 'utf8');
+}
 
+// Splits a manifest into the page-array source and the error-entry JSON, or
+// `errorSource: null` for a manifest from before the error page existed.
+function splitManifest(source) {
+  let boundary = null;
+  for (const match of source.matchAll(ERROR_MODULE_EXPORT_PATTERN)) boundary = match;
+  if (boundary === null) return { pagesSource: source, errorSource: null };
+  return {
+    // Keep the closing bracket the pattern consumed.
+    pagesSource: source.slice(0, boundary.index + 1),
+    errorSource: source.slice(boundary.index + boundary[0].length).trim().replace(/;\s*$/, '')
+  };
+}
+
+function readRouteTable(outputDirectory) {
   try {
-    const manifestSource = fs.readFileSync(manifestPath, 'utf8');
+    const fullSource = readManifestSource(outputDirectory);
+    if (fullSource === null) return null;
+    const manifestSource = splitManifest(fullSource).pagesSource;
     const arrayStart = manifestSource.indexOf('[');
     const arrayEnd = manifestSource.lastIndexOf(']');
     if (arrayStart === -1 || arrayEnd <= arrayStart) return null;
@@ -137,6 +170,29 @@ function readRouteTable(outputDirectory) {
       });
     }
     return routeTable;
+  } catch {
+    return null;
+  }
+}
+
+// The author error page entry from the same manifest, read per request like
+// the route table: `{ serverModulePath }` (absolute, or null when the page is
+// not server-renderable), or null when the project has no `src/Error.wizz`,
+// the manifest predates the error page, or it cannot be read.
+function readErrorEntry(outputDirectory) {
+  try {
+    const source = readManifestSource(outputDirectory);
+    if (source === null) return null;
+    const { errorSource } = splitManifest(source);
+    if (errorSource === null) return null;
+    const errorModule = JSON.parse(errorSource);
+    if (!errorModule || typeof errorModule !== 'object') return null;
+    const runtimeDirectory = path.join(path.resolve(outputDirectory), 'runtime');
+    return {
+      serverModulePath: typeof errorModule.serverModulePath === 'string'
+        ? path.resolve(runtimeDirectory, errorModule.serverModulePath)
+        : null
+    };
   } catch {
     return null;
   }
@@ -174,13 +230,84 @@ function sendDocumentShell(indexPath, response) {
 }
 
 async function renderServerRoute(routeEntry, indexPath, response) {
+  const document = await renderServerDocument(routeEntry.serverModulePath, indexPath, {});
+  response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  response.end(document);
+}
+
+// The error page's props: a fixed text per status, never the failure's
+// detail (the API 500 rule). The node adapter host and the client router use
+// the same table, so hydration matches the delivered markup.
+const ERROR_PAGE_MESSAGES = Object.freeze({ 404: 'Page not found', 500: 'Something went wrong' });
+
+async function renderErrorDocument(errorEntry, indexPath, status) {
+  if (!errorEntry || !errorEntry.serverModulePath) return null;
+  return renderServerDocument(errorEntry.serverModulePath, indexPath, { status, message: ERROR_PAGE_MESSAGES[status] }, status);
+}
+
+// The state script of a delivered error page declares its status, so the
+// client router hydrates it as the error page whatever the pathname: a 500
+// can answer a registered route, which the router would otherwise claim.
+// The status is one of the fixed table's keys, never request data.
+const STATE_SCRIPT_OPEN = '<script type="application/wizz-state">';
+function tagErrorStatus(stateScript, status) {
+  return stateScript.startsWith(STATE_SCRIPT_OPEN)
+    ? `<script type="application/wizz-state" data-wizz-status="${status}">${stateScript.slice(STATE_SCRIPT_OPEN.length)}`
+    : stateScript;
+}
+
+// An extensionless path no page route claims: the shell with 200 when the
+// project has no error page (unchanged), otherwise 404 with the rendered
+// error page, or with the shell when the page is not server-renderable or its
+// render throws, so the client router still mounts it.
+async function sendNotFoundPage(errorEntry, indexPath, response, logger) {
+  if (!errorEntry) {
+    sendDocumentShell(indexPath, response);
+    return;
+  }
+  let document = null;
+  try {
+    document = await renderErrorDocument(errorEntry, indexPath, 404);
+  } catch (error) {
+    logger.error(`Error page failed to render (404): ${error.message}`);
+  }
+  if (document === null) document = injectReloadScript(fs.readFileSync(indexPath, 'utf8'));
+  response.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+  response.end(document);
+}
+
+// A request that failed outright. The caller logged the detail. The answer is
+// the error page with 500, or the fixed plain text when there is none or it
+// fails too; the error page is never tried twice.
+async function sendServerErrorPage(errorEntry, indexPath, response, logger) {
+  let document = null;
+  try {
+    document = await renderErrorDocument(errorEntry, indexPath, 500);
+  } catch (error) {
+    logger.error(`Error page failed to render (500): ${error.message}`);
+  }
+  if (response.headersSent) {
+    response.destroy();
+    return;
+  }
+  if (document === null) {
+    response.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+    response.end('Internal server error');
+    return;
+  }
+  response.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+  response.end(document);
+}
+
+async function renderServerDocument(serverModulePath, indexPath, props, errorStatus = null) {
   // Cache-bust by file mtime: a rebuild rewrites the server module, so the
   // new mtime forms a fresh module URL and the in-process ESM cache can
   // never deliver a stale render after an edit.
-  const { mtimeMs } = fs.statSync(routeEntry.serverModulePath);
-  const serverModule = await import(`${pathToFileURL(routeEntry.serverModulePath).href}?v=${mtimeMs}`);
-  const { html, state, head } = serverModule.renderComponent();
-  const stateScript = serverModule.serializeInitialState(state);
+  const { mtimeMs } = fs.statSync(serverModulePath);
+  const serverModule = await import(`${pathToFileURL(serverModulePath).href}?v=${mtimeMs}`);
+  const { html, state, head } = serverModule.renderComponent(props);
+  const serializedState = serverModule.serializeInitialState(state);
+  const stateScript = errorStatus === null ? serializedState : tagErrorStatus(serializedState, errorStatus);
   const shell = fs.readFileSync(indexPath, 'utf8');
   const mountPoint = '<div id="app"></div>';
 
@@ -204,8 +331,7 @@ async function renderServerRoute(routeEntry, indexPath, response) {
     .replace(mountPoint, () => `<div id="app">${html}</div>\n  ${stateScript}`)
     .replace('</head>', () => `${headRun}</head>`);
 
-  response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  response.end(injectReloadScript(document));
+  return injectReloadScript(document);
 }
 
 // Milestone 21: `/api/**` requests resolve against `src/server/api/**`
@@ -317,8 +443,61 @@ function createRequestHandler(outputDirectory, options = {}) {
   const logger = options.logger || console;
   const apiDirectory = options.apiDirectory || null;
   const reloadClients = options.reloadClients || null;
+  const getErrorEntry = options.getErrorEntry || (() => readErrorEntry(resolvedOutputDirectory));
+  // The project's public/ directory, or null (direct callers that pass none
+  // serve only the output directory, as before).
+  const publicDirectory = options.publicDirectory ? path.resolve(options.publicDirectory) : null;
+  // The lowercased output paths the build owns (modules, maps, routes): a
+  // public file with one of these paths is never served from source.
+  const noOwnedPaths = collectBuildOwnedPaths([], []);
+  const getOwnedPaths = options.getOwnedPaths || (() => noOwnedPaths);
 
+  // A decoded request path's public source file, or null. Dot segments,
+  // backslashes, and reserved or build-owned paths never reach the
+  // filesystem, and the canonical path must stay inside public/ and pass
+  // through no dot entry (resolvePublicSource, the listing's own rule).
+  function resolvePublicFile(requestPath) {
+    if (publicDirectory === null) return null;
+    const relativePath = requestPathToPublicPath(requestPath);
+    if (relativePath === null || publicPathRefusal(relativePath, getOwnedPaths()) !== null) return null;
+    return resolvePublicSource(publicDirectory, relativePath);
+  }
+
+  // `typePath` names the content type: for a public symlink it is the
+  // link's own name, which is the name the build copies it under.
+  function sendStaticFile(filePath, response, typePath = filePath) {
+    if (path.extname(typePath) === '.html') {
+      const content = fs.readFileSync(filePath, 'utf8');
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      response.end(injectReloadScript(content));
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': MIME_TYPES[path.extname(typePath)] || 'application/octet-stream' });
+    fs.createReadStream(filePath).pipe(response);
+  }
+
+  // Milestone 27: a request that fails outright answers 500 with the error
+  // page (or the plain text when there is none) instead of an uncaught throw.
+  // The detail goes to the log only.
   return (request, response) => {
+    try {
+      handleRequest(request, response);
+    } catch (error) {
+      logger.error(`Request failed for ${request.url}: ${error.message}`);
+      let errorEntry = null;
+      try {
+        errorEntry = getErrorEntry();
+      } catch (entryError) {
+        logger.error(`Error page lookup failed: ${entryError.message}`);
+      }
+      sendServerErrorPage(errorEntry, indexPath, response, logger).catch((secondError) => {
+        logger.error(`Error page failed (500): ${secondError.message}`);
+        response.destroy();
+      });
+    }
+  };
+
+  function handleRequest(request, response) {
     let requestPath;
     let url;
     try {
@@ -378,6 +557,17 @@ function createRequestHandler(outputDirectory, options = {}) {
       return;
     }
 
+    // Milestone 27 step 2: public files are served from the source
+    // directory, so an edit shows on the next request without a rebuild.
+    // The build's own refusal rules apply first, so a public file can never
+    // shadow a generated module, a route, or a reserved path, even one added
+    // after the last build.
+    const publicFilePath = resolvePublicFile(requestPath);
+    if (publicFilePath !== null) {
+      sendStaticFile(publicFilePath, response, requestPath);
+      return;
+    }
+
     const filePath = path.resolve(resolvedOutputDirectory, `.${requestPath}`);
     const isInsideOutput = filePath === resolvedOutputDirectory
       || filePath.startsWith(`${resolvedOutputDirectory}${path.sep}`);
@@ -387,14 +577,7 @@ function createRequestHandler(outputDirectory, options = {}) {
       && isWithinRealRoot(filePath, resolvedOutputDirectory);
 
     if (isFile) {
-      if (path.extname(filePath) === '.html') {
-        const content = fs.readFileSync(filePath, 'utf8');
-        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        response.end(injectReloadScript(content));
-        return;
-      }
-      response.writeHead(200, { 'Content-Type': MIME_TYPES[path.extname(filePath)] || 'application/octet-stream' });
-      fs.createReadStream(filePath).pipe(response);
+      sendStaticFile(filePath, response);
       return;
     }
 
@@ -438,8 +621,23 @@ function createRequestHandler(outputDirectory, options = {}) {
       return;
     }
 
-    sendDocumentShell(indexPath, response);
-  };
+    // A registered route that is not server-renderable keeps the shell with
+    // 200; only a path no route claims can be a 404.
+    if (routeEntry) {
+      sendDocumentShell(indexPath, response);
+      return;
+    }
+
+    const errorEntry = getErrorEntry();
+    sendNotFoundPage(errorEntry, indexPath, response, logger).catch((error) => {
+      logger.error(`Not-found response failed for ${requestPath}: ${error.message}`);
+      if (!response.headersSent) {
+        sendServerErrorPage(null, indexPath, response, logger).catch(() => response.destroy());
+      } else {
+        response.destroy();
+      }
+    });
+  }
 }
 
 function createSourceSnapshot(inputDirectory) {
@@ -532,17 +730,32 @@ function startDevelopmentServer(options = {}) {
     logger.log(`Loaded ${loadedEnvCount} server environment variable(s) from .env.server.`);
   }
 
-  buildApplication(inputDirectory, outputDirectory, projectDirectory, logger, build);
+  // The paths a public file may not take change only when .wizz files do,
+  // which is exactly when a rebuild runs, so the set is refreshed with it.
+  let ownedPaths = collectBuildOwnedPaths([], []);
+  const rebuild = () => {
+    buildApplication(inputDirectory, outputDirectory, projectDirectory, logger, build);
+    try {
+      ownedPaths = collectOwnedOutputPaths(inputDirectory);
+    } catch {
+      // Discovery failed (the build reported it): keep the last known set.
+    }
+  };
+
+  rebuild();
   assertDocumentShell(outputDirectory);
   const reloadClients = new Set();
   const server = http.createServer(createRequestHandler(outputDirectory, {
     logger,
     apiDirectory: path.join(inputDirectory, 'server', 'api'),
-    reloadClients
+    reloadClients,
+    // public/ beside the shell the build locates, the directory it copies.
+    publicDirectory: findPublicDirectory(findDocumentShell(inputDirectory)),
+    getOwnedPaths: () => ownedPaths
   }));
   const watcher = watchSourceFiles(inputDirectory, (eventType, fileName) => {
     logger.log(`Rebuilding after ${eventType}: ${fileName}`);
-    buildApplication(inputDirectory, outputDirectory, projectDirectory, logger, build);
+    rebuild();
     for (const clientResponse of reloadClients) {
       try {
         clientResponse.write('data: reload\n\n');
@@ -637,6 +850,7 @@ module.exports = {
   createRequestHandler,
   createSourceSnapshot,
   injectReloadScript,
+  readErrorEntry,
   readRouteTable,
   resolveBindHost,
   startDevelopmentServer,
