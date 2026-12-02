@@ -23,19 +23,30 @@ function scanState(scriptContent) {
   // author bound the name `persist` themselves decides how every initializer
   // is read, and that is only known once both scans have run.
   const variableMatches = [];
+  const variableAtTopLevel = [];
   const functionMatches = [];
   let match;
+  // Each regex reports matches in ascending offset order, so one resumable
+  // lexical walk per regex answers every "is this code?" question in a single
+  // forward pass (issue #103: a fresh walk from offset 0 per match made the
+  // scan quadratic in script size).
+  let walker = createLexicalWalker(scriptContent);
   while ((match = variableRegex.exec(scriptContent)) !== null) {
     // The regexes run over raw text, so a declaration-shaped string inside a
     // string literal, template literal, comment, or regex pattern would be
     // read as real state — and the generators would then emit machinery that
     // references a variable that only exists inside a quote, dying with a
     // ReferenceError on first execution. Only code-context matches are state.
-    if (isInsideTextualSpan(scriptContent, match.index)) continue;
+    const modes = walker.advanceTo(match.index);
+    if (modesAreTextual(modes)) continue;
     variableMatches.push(match);
+    // Recorded now, while the walker stands at this offset: the persist
+    // top-level check below needs it after the scan has moved on.
+    variableAtTopLevel.push(modes.length === 0);
   }
+  walker = createLexicalWalker(scriptContent);
   while ((match = functionRegex.exec(scriptContent)) !== null) {
-    if (isInsideTextualSpan(scriptContent, match.index)) continue;
+    if (modesAreTextual(walker.advanceTo(match.index))) continue;
     functionMatches.push(match);
   }
 
@@ -48,7 +59,8 @@ function scanState(scriptContent) {
     || functionMatches.some(candidate => candidate[1] === 'persist');
 
   // 1. Scan for Variables (State and Constants)
-  for (match of variableMatches) {
+  for (let matchIndex = 0; matchIndex < variableMatches.length; matchIndex += 1) {
+    match = variableMatches[matchIndex];
     // The match regex stops at the FIRST semicolon after '=', which for a
     // value containing one inside a string (let x = "a; b";) truncates the
     // initializer — and a persist marker whose default holds a semicolon
@@ -94,7 +106,7 @@ function scanState(scriptContent) {
       // with a ReferenceError of the declaration's name. Any component this
       // rejects never worked, so the located error is strictly better than
       // the runtime failure it replaces.
-      if (lexicalModesBefore(scriptContent, match.index).length !== 0) {
+      if (!variableAtTopLevel[matchIndex]) {
         throw compilerDiagnostic(CODES.parser.persistNotTopLevel,
           `persist() must initialize a top-level let declaration; '${declaration.name}' is declared inside a block or function body${sourceLocation(scriptContent, match.index)}.`
         );
@@ -301,21 +313,6 @@ function walkPersistArguments(source) {
 }
 
 /**
- * Decides whether an offset sits inside quoted text rather than code: a
- * string literal, template literal, line or block comment, or regex literal.
- * Look-alike declarations in those spans are not state.
- *
- * @param {string} source - The script text.
- * @param {number} index - The offset to test.
- * @returns {boolean} True when the offset is inside a textual span.
- */
-function isInsideTextualSpan(source, index) {
-  return lexicalModesBefore(source, index).some(mode =>
-    mode === '\'' || mode === '"' || mode === '`' || mode === 'line' || mode === 'block' || mode === 'regex'
-  );
-}
-
-/**
  * Returns the offset of the first `persist(` call in code context — not
  * inside a string, template literal, comment, or regex literal — or -1.
  * Bracket modes are irrelevant (a call inside a block is still a call);
@@ -327,9 +324,10 @@ function isInsideTextualSpan(source, index) {
  */
 function findPersistCallInCode(source) {
   const callRegex = /\bpersist\s*\(/g;
+  const walker = createLexicalWalker(source);
   let match;
   while ((match = callRegex.exec(source)) !== null) {
-    if (!isInsideTextualSpan(source, match.index)) return match.index;
+    if (!modesAreTextual(walker.advanceTo(match.index))) return match.index;
   }
   return -1;
 }
@@ -360,120 +358,187 @@ function findPersistCallInCode(source) {
  * @returns {string[]} The open-mode stack at the position.
  */
 function lexicalModesBefore(source, index) {
+  return createLexicalWalker(source).advanceTo(index);
+}
+
+/**
+ * A resumable form of lexicalModesBefore (issue #103). The walk is
+ * deterministic and only moves forward, so a caller that asks about offsets
+ * in ascending order can continue from where the previous question stopped
+ * instead of rewalking from offset 0 — m questions about a script of length
+ * n cost O(n + m) rather than O(m × n).
+ *
+ * advanceTo(index) returns exactly the stack lexicalModesBefore(source, index)
+ * would. The walk can step past `index` (an escape or a two-character opener
+ * consumes two characters); the stopped position is then the first step
+ * boundary at or beyond `index`. Every step boundary before it lies below
+ * `index`, so it is also the first boundary at or beyond any later target it
+ * already covers, and the state matches a fresh walk to that target. A
+ * target below the current position is a caller bug and throws rather than
+ * silently returning a later state.
+ *
+ * The returned array is the walker's live stack: read it before the next
+ * advanceTo() call, or copy it.
+ *
+ * @param {string} source - The text to walk.
+ * @returns {{ advanceTo: (index: number) => string[] }}
+ */
+function createLexicalWalker(source) {
   const modes = [];
   let previous = ''; // Last significant code-context character seen.
   let regexInClass = false; // Inside `[...]` of the innermost open regex.
   let i = 0;
-  while (i < index) {
-    const character = source[i];
-    const mode = modes[modes.length - 1];
-    if (mode === 'line') {
-      if (character === '\n') modes.pop();
-      i += 1;
-      continue;
+  let lastTarget = 0;
+
+  function advanceTo(index) {
+    if (index < lastTarget) {
+      throw new RangeError(`Lexical walker cannot move backwards (from ${lastTarget} to ${index}).`);
     }
-    if (mode === 'block') {
-      if (character === '*' && source[i + 1] === '/') {
-        modes.pop();
-        i += 2;
-        continue;
-      }
-      i += 1;
-      continue;
-    }
-    if (mode === 'regex') {
-      if (character === '\\') {
-        i += 2;
-        continue;
-      }
-      if (character === '[') regexInClass = true;
-      else if (character === ']') regexInClass = false;
-      else if (character === '/' && !regexInClass) {
-        modes.pop();
-        previous = 'x'; // A regex literal reads like an expression operand.
-      }
-      i += 1;
-      continue;
-    }
-    if (mode === '\'' || mode === '"') {
-      if (character === '\\') {
-        i += 2;
-        continue;
-      }
-      if (character === mode) {
-        modes.pop();
-        previous = mode;
-      }
-      i += 1;
-      continue;
-    }
-    if (mode === '`') {
-      if (character === '\\') {
-        i += 2;
-        continue;
-      }
-      if (character === '`') {
-        modes.pop();
-        previous = '`';
+    lastTarget = index;
+    // Past the end of the source no character can change a mode, so the walk
+    // stops there: a target beyond the end reports the end-of-source stack.
+    const end = Math.min(index, source.length);
+    while (i < end) {
+      const character = source[i];
+      const mode = modes[modes.length - 1];
+      if (mode === 'line') {
+        if (character === '\n') modes.pop();
         i += 1;
         continue;
       }
-      if (character === '$' && source[i + 1] === '{') {
-        modes.push('brace');
-        i += 2;
-        continue;
-      }
-      i += 1;
-      continue;
-    }
-    // Code context.
-    if (character === '/' && source[i + 1] === '/') {
-      modes.push('line');
-      i += 2;
-      continue;
-    }
-    if (character === '/' && source[i + 1] === '*') {
-      modes.push('block');
-      i += 2;
-      continue;
-    }
-    if (character === '/') {
-      const continuesExpression = /[A-Za-z0-9_$)\]}'"`./]/.test(previous);
-      if (!continuesExpression) {
-        // A regex literal: track it as an open mode instead of skipping past
-        // it, so an index landing inside the literal (a declaration-shaped
-        // look-alike in a pattern) is reported as textual. Character classes
-        // are tracked because `/` inside `[...]` needs no escape.
-        modes.push('regex');
-        regexInClass = false;
+      if (mode === 'block') {
+        if (character === '*' && source[i + 1] === '/') {
+          modes.pop();
+          i += 2;
+          continue;
+        }
         i += 1;
         continue;
       }
-      previous = '/';
+      if (mode === 'regex') {
+        if (character === '\\') {
+          i += 2;
+          continue;
+        }
+        if (character === '[') regexInClass = true;
+        else if (character === ']') regexInClass = false;
+        else if (character === '/' && !regexInClass) {
+          modes.pop();
+          previous = 'x'; // A regex literal reads like an expression operand.
+        }
+        i += 1;
+        continue;
+      }
+      if (mode === '\'' || mode === '"') {
+        if (character === '\\') {
+          i += 2;
+          continue;
+        }
+        if (character === mode) {
+          modes.pop();
+          previous = mode;
+        }
+        i += 1;
+        continue;
+      }
+      if (mode === '`') {
+        if (character === '\\') {
+          i += 2;
+          continue;
+        }
+        if (character === '`') {
+          modes.pop();
+          previous = '`';
+          i += 1;
+          continue;
+        }
+        if (character === '$' && source[i + 1] === '{') {
+          modes.push('brace');
+          i += 2;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+      // Code context.
+      if (character === '/' && source[i + 1] === '/') {
+        modes.push('line');
+        i += 2;
+        continue;
+      }
+      if (character === '/' && source[i + 1] === '*') {
+        modes.push('block');
+        i += 2;
+        continue;
+      }
+      if (character === '/') {
+        const continuesExpression = /[A-Za-z0-9_$)\]}'"`./]/.test(previous);
+        if (!continuesExpression) {
+          // A regex literal: track it as an open mode instead of skipping past
+          // it, so an index landing inside the literal (a declaration-shaped
+          // look-alike in a pattern) is reported as textual. Character classes
+          // are tracked because `/` inside `[...]` needs no escape.
+          modes.push('regex');
+          regexInClass = false;
+          i += 1;
+          continue;
+        }
+        previous = '/';
+        i += 1;
+        continue;
+      }
+      if (character === '\'' || character === '"' || character === '`') {
+        modes.push(character);
+        i += 1;
+        continue;
+      }
+      if (character === '(' || character === '[' || character === '{') {
+        modes.push(character === '(' ? 'round' : character === '[' ? 'square' : 'brace');
+        previous = character;
+        i += 1;
+        continue;
+      }
+      if (character === ')' || character === ']' || character === '}') {
+        modes.pop();
+        previous = character;
+        i += 1;
+        continue;
+      }
+      if (!isWhitespace(character)) previous = character;
       i += 1;
-      continue;
     }
-    if (character === '\'' || character === '"' || character === '`') {
-      modes.push(character);
-      i += 1;
-      continue;
-    }
-    if (character === '(' || character === '[' || character === '{') {
-      modes.push(character === '(' ? 'round' : character === '[' ? 'square' : 'brace');
-      previous = character;
-      i += 1;
-      continue;
-    }
-    if (character === ')' || character === ']' || character === '}') {
-      modes.pop();
-      previous = character;
-      i += 1;
-      continue;
-    }
-    if (!/\s/.test(character)) previous = character;
-    i += 1;
+    return modes;
   }
-  return modes;
+
+  return { advanceTo };
+}
+
+/**
+ * Exactly `/\s/.test(character)` for one character, without a regex call on
+ * the common ASCII path (the regex was ~14% of parse time in issue #103's
+ * profile). ASCII whitespace under \s is TAB, LF, VT, FF, CR, and SPACE;
+ * anything above ASCII defers to the regex so Unicode spaces (NBSP, U+2028,
+ * the BOM, …) keep their exact meaning.
+ *
+ * @param {string} character - A single UTF-16 code unit.
+ * @returns {boolean}
+ */
+function isWhitespace(character) {
+  const code = character.charCodeAt(0);
+  if (code < 128) return code === 32 || (code >= 9 && code <= 13);
+  return /\s/.test(character);
+}
+
+/**
+ * Whether a mode stack places its position inside quoted text (a string,
+ * template literal, comment, or regex literal) rather than code.
+ * @param {string[]} modes - A stack from lexicalModesBefore or a walker.
+ * @returns {boolean}
+ */
+function modesAreTextual(modes) {
+  return modes.some(mode =>
+    mode === '\'' || mode === '"' || mode === '`' || mode === 'line' || mode === 'block' || mode === 'regex'
+  );
 }
 
 /**
@@ -604,7 +669,7 @@ function findInitializerEnd(source, start) {
       continue;
     }
     if (character === ';' && modes.length === 0) return i;
-    if (!/\s/.test(character)) previous = character;
+    if (!isWhitespace(character)) previous = character;
     i += 1;
   }
   return -1;
@@ -695,4 +760,6 @@ function sourceLocation(source, offset) {
   return ` at ${line}:${offset - lastNewline}`;
 }
 
-module.exports = { scanState };
+// createLexicalWalker and lexicalModesBefore are exported for the walker
+// equivalence tests in stateScanner.test.js; the parser uses only scanState.
+module.exports = { scanState, createLexicalWalker, lexicalModesBefore };

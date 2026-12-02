@@ -32,6 +32,30 @@ test('intercepts simple assignments', () => {
   assert.equal(interceptAssignments(input, ['count']), expected);
 });
 
+test('assembles many insertions in source order in one pass', () => {
+  // Issue #103: insertions are stitched together in a single forward pass
+  // instead of splicing the whole script once each. Pins the assembled text:
+  // a mutation at offset 0's statement, unterminated statements (`;` added),
+  // a persistent write riding its update, untouched text between them, and
+  // an insertion at the very end of the script.
+  const input = 'a = 1;\nlet keep = "a = 2;";\nb++\nfunction f() { p = 3; }\na += 4';
+  const expected = 'a = 1; __wizzQueueUpdate({ a: true });\nlet keep = "a = 2;";\n'
+    + 'b++; __wizzQueueUpdate({ b: true });\n'
+    + 'function f() { p = 3; __wizzQueueUpdate({ p: true }); __wizzPersistWrite("k", p); }\n'
+    + 'a += 4; __wizzQueueUpdate({ a: true });';
+  assert.equal(interceptAssignments(input, ['a', 'b', 'p'], [{ name: 'p', storageKey: 'k' }]), expected);
+});
+
+test('instruments a thousand statements without dropping or reordering any', () => {
+  const input = Array.from({ length: 1000 }, (_, index) => `n${index % 3} = ${index};`).join('\n');
+  const output = interceptAssignments(input, ['n0', 'n1', 'n2']);
+  const lines = output.split('\n');
+  assert.equal(lines.length, 1000);
+  lines.forEach((line, index) => {
+    assert.equal(line, `n${index % 3} = ${index}; __wizzQueueUpdate({ n${index % 3}: true });`);
+  });
+});
+
 test('ignores initial let declarations', () => {
   const input = `let count = 0;`;
   assert.equal(interceptAssignments(input, ['count']), input);

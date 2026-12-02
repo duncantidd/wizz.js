@@ -901,24 +901,32 @@ function interceptAssignments(rawScript, reactiveVars, persistentVars) {
   const mutations = scanReactiveMutations(rawScript, new Set(reactiveVars));
   if (mutations.length === 0) return rawScript;
 
-  let output = rawScript;
-  const insertions = mutations.map((mutation) => {
+  const insertions = mutations.map((mutation, order) => {
     const storageKey = persistentKeys.get(mutation.name);
     const persistWrite = storageKey === undefined
       ? ''
       : ` __wizzPersistWrite(${JSON.stringify(storageKey)}, ${mutation.name});`;
     return {
       at: mutation.insertAt,
+      order,
       text: mutation.semicolonTerminated
         ? ` __wizzQueueUpdate({ ${mutation.name}: true });${persistWrite}`
         : `; __wizzQueueUpdate({ ${mutation.name}: true });${persistWrite}`
     };
   });
-  insertions.sort((left, right) => right.at - left.at);
+  // One forward pass over the script (issue #103): splicing each insertion
+  // into the whole string cost O(mutations × script length). The emitted text
+  // is unchanged. Insertions that share an offset keep the order the old
+  // back-to-front splice gave them: the later mutation's text comes first.
+  insertions.sort((left, right) => left.at - right.at || right.order - left.order);
+  const chunks = [];
+  let cursor = 0;
   for (const insertion of insertions) {
-    output = output.slice(0, insertion.at) + insertion.text + output.slice(insertion.at);
+    chunks.push(rawScript.slice(cursor, insertion.at), insertion.text);
+    cursor = insertion.at;
   }
-  return output;
+  chunks.push(rawScript.slice(cursor));
+  return chunks.join('');
 }
 
 /**

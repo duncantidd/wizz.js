@@ -11,6 +11,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed — Compile Time Is Linear in Script Size (issue #103; released in compiler 1.31.1, see the #128 entry)
+
+- `compile()` time grew with the square of the `<script>` size. A component with 1,000 small handlers took about 1.2 s and 2,000 about 9 s. Now 1,000 take about 35 ms, 4,000 about 120 ms, and 8,000 about 270 ms (Node 24, warm compile).
+- Parser, `src/compiler/parser/stateScanner.js`: for every `let`/`const`/`function` regex match, the scan asked whether the match was code by rewalking the script from offset 0 (`lexicalModesBefore`). That was O(matches × length). A new resumable `createLexicalWalker(source).advanceTo(index)` runs the same state machine once, forward, because each regex reports its matches in ascending order. The `persistNotTopLevel` verdict is recorded during that pass, and `findPersistCallInCode` uses the walker too. `lexicalModesBefore` is now a fresh walker, so the regex-vs-division and string/template/comment heuristics are byte-for-byte what they were. `advanceTo` throws a `RangeError` on a backwards target rather than return a later state.
+- The walker's whitespace test has an ASCII fast path that is exactly `/\s/` (TAB, LF, VT, FF, CR, SPACE). Above ASCII it still defers to the regex. The per-character regex was about 14% of parse time.
+- Generator, `src/compiler/generator/assignmentInterceptor.js`: once the parser was linear, `interceptAssignments` turned out to be the second quadratic pass. It spliced the whole script once per instrumented statement. It now stitches the insertions together in one forward pass. Insertions that share an offset keep the order the back-to-front splice gave them, although the scanner does not produce any today.
+- Generated output is unchanged. A differential fuzz of 300,000 random scripts against `develop`'s `scanState`, and 200,000 against its `interceptAssignments`, found no difference in results or diagnostics. Every `.wizz` file in the repository compiles byte-identically in client, hydratable, and server modes.
+- Tests:
+  - `stateScanner.test.js`: the walker matches a fresh walk at every offset and at sparse ascending strides (landing inside escapes, `//`, `/*`, `${`, regex classes, CRLF), accepts a repeated offset, and refuses a backwards one. Unicode whitespace (U+00A0, U+2028, U+3000, U+FEFF, VT, FF) keeps its role in the regex-vs-division call. Persist top-level verdicts stay aligned when a quoted look-alike is skipped between matches, a nested `persist(` after a quoted look-alike is still located, and 4× the declarations costs under 8× the time.
+  - `assignmentInterceptor.test.js`: the assembled text for mixed, unterminated, persistent, and end-of-script insertions, and 1,000 statements instrumented in order.
+  - `test/benchmarks.test.js`: `compile()` at 4,000 handlers costs under 8× the time of 1,000. The quadratic passes cost about 16×.
+
 ### Changed — A quiet browser console in production builds (milestone 27, step 3; output 1.17.0 → 1.18.0, compiler 1.31.0 unchanged)
 
 - `compile()` and `compileServer()` accept an additive `quietConsole` option, and `wizz build --compact` sets it on every client, hydratable, and server compile. Generated modules then carry no `[wizz]` development warnings:

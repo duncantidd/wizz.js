@@ -562,3 +562,36 @@ test('compact builds shrink generated modules and the runtime within a time budg
   assert.ok(duration < 2000, `compaction took ${duration.toFixed(0)} ms`);
   t.diagnostic(`${sources.length} modules compacted ${before} -> ${after} bytes (${(reduction * 100).toFixed(1)}% smaller) in ${duration.toFixed(2)} ms`);
 });
+
+// Issue #103: compile time grew with the square of the script, because the
+// state scan rewalked the script from offset 0 for every declaration and the
+// assignment interceptor spliced the whole script once per instrumented
+// statement. At 1,000 handlers a compile took about 1.2 s. Four times the
+// handlers now cost about four times the time; the bound is generous so
+// machine noise cannot fail it, while either quadratic pass would (about
+// sixteen times).
+test('compile time is linear in script size', (t) => {
+  const sourceOf = (count) => {
+    const handlers = Array.from({ length: count }, (_, index) =>
+      `function f${index}(x){ items.push(x); if (x) { items = items; } count += 1; }`
+    ).join('\n');
+    return `<ul>{#each items as it}<li>{it}{count}</li>{/each}</ul>\n<script>\nlet items = []; let count = 0;\n${handlers}\n</script>`;
+  };
+  const fastest = (source) => {
+    let best = Infinity;
+    for (let run = 0; run < 3; run += 1) {
+      const start = performance.now();
+      compile(source);
+      best = Math.min(best, performance.now() - start);
+    }
+    return best;
+  };
+  const small = sourceOf(1000);
+  const large = sourceOf(4000);
+  compile(small); // Warm up.
+  const smallDuration = fastest(small);
+  const largeDuration = fastest(large);
+  const ratio = largeDuration / Math.max(smallDuration, 1);
+  assert.ok(ratio < 8, `4× the handlers took ${ratio.toFixed(1)}× the time (${smallDuration.toFixed(0)} ms -> ${largeDuration.toFixed(0)} ms)`);
+  t.diagnostic(`1,000 handlers: ${smallDuration.toFixed(0)} ms; 4,000 handlers: ${largeDuration.toFixed(0)} ms (${ratio.toFixed(1)}×)`);
+});
