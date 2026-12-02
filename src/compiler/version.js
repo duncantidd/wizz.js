@@ -340,6 +340,19 @@
 // source by the dev server, collisions failing the build) stays on 1.31.0:
 // a build and CLI change with no parser or generated-module change.
 //
+// compiler 1.31.0 / syntax 1.10.0 / output 1.18.0: milestone 27 step 3, a
+// quiet browser console in production builds. compile() and compileServer()
+// accept an additive `quietConsole` option, which `wizz build --compact`
+// sets: the generated module carries no `[wizz]` development warnings (the
+// duplicate-<title> and hydration-mismatch console.warn) and no
+// `data-wizz-loc` source locations, which only those warnings read, in
+// client, hydratable, and server output alike. The surface and the runtime
+// behavior are unchanged: the latest title still wins and a mismatch still
+// falls back to a client mount. Without the option, output is byte-identical
+// to output 1.17.0 apart from the version banner. Output minor: a new
+// generated variant. The compiler stays on 1.31.0 because milestone 27 ships
+// as one release.
+//
 // Bump rules: a breaking change to a contract bumps its major version and the
 // compiler's major version. Additive capabilities bump the affected minor
 // version. Fixes bump patch versions. The contract test in version.test.js
@@ -347,7 +360,7 @@
 const VERSIONS = Object.freeze({
   compiler: '1.31.0',
   syntax: '1.10.0',
-  output: '1.17.0'
+  output: '1.18.0'
 });
 
 module.exports = { VERSIONS };

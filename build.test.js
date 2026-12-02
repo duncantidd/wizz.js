@@ -2610,3 +2610,47 @@ test('a public symlink to a dotfile inside public/ is skipped with a note', (t) 
   assert.equal(fs.existsSync(path.join(outputDirectory, 'leak.txt')), false);
   assert.equal(fs.readFileSync(path.join(outputDirectory, 'ok.txt'), 'utf8'), 'ok');
 });
+
+// Milestone 27 step 3: a compact build carries no development warnings and
+// no build-machine paths; a normal build keeps both.
+function emittedModules(directory) {
+  const found = [];
+  const visit = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const entryPath = path.join(current, entry.name);
+      if (entry.isDirectory()) visit(entryPath);
+      else if (/\.(m?js|html)$/.test(entry.name)) found.push(entryPath);
+    }
+  };
+  visit(directory);
+  return found;
+}
+
+test('--compact output has no console.warn and no source locations; a normal build keeps them', (t) => {
+  const { projectDirectory, inputDirectory } = createPublicProject(t, {}, {
+    'App.wizz': '<script>\nimport Layout from "./Layout.wizz";\n</script><Layout><p>Home</p></Layout>',
+    'Layout.wizz': '<wizz:head><title>Site</title></wizz:head><main><wizz:slot /></main><wizz:style>main { color: red; }</wizz:style>',
+    'pages/About.wizz': '<wizz:head><title>About</title></wizz:head><main><p>About</p></main>'
+  });
+  const readable = path.join(projectDirectory, 'dist');
+  const compacted = path.join(projectDirectory, 'dist-compact');
+  assert.equal(buildProject(inputDirectory, readable, createLogger(), { adapter: 'node' }).failedCount, 0);
+  assert.equal(buildProject(inputDirectory, compacted, createLogger(), { adapter: 'node', compact: true }).failedCount, 0);
+
+  const readText = (file) => fs.readFileSync(file, 'utf8');
+  const readableText = emittedModules(readable).map(readText).join('\n');
+  assert.match(readableText, /console\.warn\('\[wizz\] Multiple <title>/);
+  assert.match(readableText, /console\.warn\('\[wizz\] hydration mismatch/);
+  assert.match(readableText, /data-wizz-loc/);
+
+  for (const file of emittedModules(compacted)) {
+    const text = readText(file);
+    assert.doesNotMatch(text, /console\.warn/, file);
+    assert.doesNotMatch(text, /data-wizz-loc/, file);
+    assert.equal(text.includes(projectDirectory), false, `${file} names the build directory`);
+  }
+  // Server logs stay: the host keeps its console.error for 500 detail, and
+  // the runtime keeps its route-failure report.
+  assert.match(readText(path.join(compacted, 'server.mjs')), /console\.error/);
+  assert.match(readText(path.join(compacted, 'runtime', 'main.js')), /console\.error\(['"]\[wizz\] Route failed:/);
+});

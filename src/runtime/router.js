@@ -20,8 +20,17 @@ export function createRouter({ routes, hydratableRoutes = {}, errorPage = null, 
 
   function clearCurrentView() {
     if (currentComponent) {
-      currentComponent.destroy();
+      const component = currentComponent;
       currentComponent = null;
+      try {
+        component.destroy();
+      } catch (error) {
+        // A destroy that throws (an author onDestroy hook, say) is reported,
+        // and whatever it left in the mount point is cleared, so the next
+        // view never mounts beside half-torn-down markup.
+        reportError(error);
+        clearTarget();
+      }
     }
 
     if (fallbackNode) {
@@ -160,7 +169,15 @@ export function createRouter({ routes, hydratableRoutes = {}, errorPage = null, 
     }
   }
 
-  async function render() {
+  // render() never rejects: main.js and popstate call it without awaiting,
+  // so a failure that escaped it would surface as an `Uncaught (in promise)`
+  // in the browser console. The failures it expects are handled inside; the
+  // catch here reports anything else through onError.
+  function render() {
+    return renderView().catch(reportError);
+  }
+
+  async function renderView() {
     const isHydrationCandidate = isFirstRender;
     isFirstRender = false;
     const token = ++renderSequence;

@@ -1253,3 +1253,35 @@ test('a root component leaves its root to the child or the parent in destroy()',
   assert.match(source, /if \(__wizzHydrating && !__wizzAdoptSelf\) __wizzHost\.removeChild\(__wizzRoot\);/);
   assert.doesNotMatch(source, /if \(!__wizzHydrating \|\| !__wizzAdoptSelf\) __wizzHost\.removeChild\(__wizzRoot\);/);
 });
+
+test('quietConsole: a mismatch still falls back to a reactive client mount, silently', async () => {
+  const componentSource = '<script>let count = 0;</script><main><p>Count: {count}</p><button on:click={() => count++}>+</button></main>';
+  const moduleSource = generateHydratable(componentSource, { quietConsole: true });
+  assert.doesNotMatch(moduleSource, /console\./);
+  const document = createDocument();
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(message);
+
+  const mod = new Function('document', `${stripModule(moduleSource)}\nreturn { mountComponent, hydrateComponent };`)(document);
+  const main = document.createElement('main');
+  const paragraph = document.createElement('p');
+  paragraph.setAttribute('data-wizz-id', '1');
+  paragraph.childNodes.push(document.createTextNode('Count: '));
+  paragraph.childNodes.push(document.createComment(''));
+  paragraph.childNodes.push(document.createTextNode('999'));
+  main.childNodes.push(paragraph);
+  const target = createTarget();
+  target.childNodes.push(main);
+
+  try {
+    const component = mod.hydrateComponent(target, {}, { count: 0 });
+    assert.deepEqual(warnings, []);
+    assert.notEqual(target.childNodes[0], main, 'the fallback re-created the DOM');
+    assert.equal(target.childNodes.length, 1);
+    component.destroy();
+    assert.deepEqual(target.childNodes, []);
+  } finally {
+    console.warn = originalWarn;
+  }
+});

@@ -867,7 +867,10 @@ wizz build [input-directory] [output-directory] [--json] [--adapter node] [--com
     additionally emits dist/server.mjs. --compact strips comments and
     insignificant whitespace from every emitted module, stylesheet, the
     shell, and server.mjs, and writes no source maps (rebuild without it to
-    debug); authored API handlers are copied unchanged.
+    debug); authored API handlers are copied unchanged. Compact modules also
+    omit the [wizz] development warnings (duplicate <title>, hydration
+    mismatch) and head source locations; behavior is unchanged, and the
+    runtime's "[wizz] Route failed:" report and server logs stay.
 
 Deploying (node adapter): deploy the dist/ directory and run
     node dist/server.mjs        # serves http://localhost:8080

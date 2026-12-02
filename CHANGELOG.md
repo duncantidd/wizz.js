@@ -11,6 +11,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed — A quiet browser console in production builds (milestone 27, step 3; output 1.17.0 → 1.18.0, compiler 1.31.0 unchanged)
+
+- `compile()` and `compileServer()` accept an additive `quietConsole` option, and `wizz build --compact` sets it on every client, hydratable, and server compile. Generated modules then carry no `[wizz]` development warnings:
+  - the duplicate-`<title>` `console.warn` in `__wizzApplyHead` and `__wizzClaimHead`, together with the lookups that only fed it;
+  - the hydration-mismatch `console.warn` in the adoption walk.
+- What those warnings reported still happens: the most recently mounted title wins, and a mismatch clears the mount point and falls back to a client mount.
+- Quiet output also carries no `data-wizz-loc` source locations, in client nodes or in server-rendered head markup. Only the warnings read them, and `wizz build` passes the absolute input path, so a production page used to name the build machine's directories (`data-wizz-loc="/home/…/src/App.wizz:25:3"`).
+- How it works: the head helpers mark their development-only lines with `// wizz:dev-start` and `// wizz:dev-end`. A normal compile drops only the marker lines, so its output is byte-identical to output 1.17.0 apart from the banner. A quiet compile drops each marked region whole, and a marker left unconsumed is an internal error. This is a generator option, not a compactor step: the compactor and its token-for-token re-check are untouched.
+- A normal `wizz build` and `wizz dev` keep every warning and location.
+- Kept on purpose:
+  - `main.js`'s `[wizz] Route failed:` report. It is a real failure, not a development warning, and the browser console is the only place a client-side failure shows.
+  - The server-side `console.error` in `dist/server.mjs` and the dev server.
+- Router: `render()` never rejects, so neither `main.js`'s un-awaited first render nor a popstate render can log `Uncaught (in promise)`. A component whose `destroy()` throws, for example from an `onDestroy` hook, is reported through `onError`, and the mount point is cleared before the next view mounts. Before, the rejection escaped and the next view never mounted. Any other failure outside the handled paths goes to `onError` as well.
+- Tests:
+  - generator: normal output keeps both title warnings and has no markers; quiet output has no `console.`, markers, locations, or paths, and keeps latest-title-wins when mounted; head-free quiet output is identical to normal; a quiet hydration mismatch still falls back to a reactive mount, silently.
+  - `compile` and `compileServer` forward the option, opting in only on `true`.
+  - router: a throwing `destroy()`, and a failure that escapes the handled paths, through `navigate` and popstate, with no unhandled rejection.
+  - build: compact output has no `console.warn`, no `data-wizz-loc`, and no build directory, while the readable build keeps them and the server and route-failure logs stay.
+  - `test/compactBuild.test.js` now proves compact equals readable apart from the removed locations.
+
 ### Added — A `public/` directory for static files (milestone 27, step 2; compiler 1.31.0, unchanged)
 
 - Files in `public/`, beside the located `index.html` shell, are copied into the `dist/` root byte for byte, nested paths included, after the shell. `--compact` copies them unchanged too. A project without a shell copies none, and a project without `public/` builds exactly as before.

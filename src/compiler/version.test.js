@@ -147,10 +147,13 @@ test('pins the current contract versions so bumps are deliberate', () => {
   // convention, a manifest export, and router and server behavior); syntax
   // and output unchanged. Milestone 27 step 2 (the public/ directory) stays
   // on 1.31.0, because the milestone ships as one release.
+  // output 1.18.0: milestone 27 step 3, the quietConsole variant (no [wizz]
+  // development warnings or head source locations under wizz build
+  // --compact); compiler stays 1.31.0 for the same reason.
   assert.deepEqual({ ...VERSIONS }, {
     compiler: '1.31.0',
     syntax: '1.10.0',
-    output: '1.17.0'
+    output: '1.18.0'
   });
 });
 
