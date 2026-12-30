@@ -638,6 +638,91 @@ All of this happens without a browser, without any `.env*` content reaching the 
 - **Compiler minor.** New warnings, plus A003 as a new error if the investigation confirms it.
 - **Syntax and output unchanged.** No new accepted forms, and generated code does not change.
 
+## 30. Third-Party Server Integrations (Dynamic API Routes & Web Fetch Interop)
+
+**Goal:** User applications installing npm packages (`postgres`, `drizzle-orm`, `better-auth`, `stripe`) do not violate the zero-dependency mandate, which applies to the Wizz framework core. Because `src/server/**` executes directly in Node, pure server libraries such as `postgres` already resolve from the application's `node_modules/` today. Full-featured auth and webhook libraries such as `better-auth` hit two walls in Milestone 21's API surface: `resolveApiRoute()` matches only exact static pathnames (`Map.get(requestPath)`), and `sendApiResult()` cannot return a Web `Response` or send multiple `Set-Cookie` headers (`typeof value === 'string'` drops `string[]` cookie arrays). Close both gaps using only Node 22+ built-ins (`Request`, `Response`, `Headers`) while keeping `wizz` zero-dependency, keeping `dist/` free of bundled `node_modules/`, and preserving the Development Server Decision (no framework-owned sessions, ORM, or middleware).
+
+Suggested order (each step ships on its own):
+
+1. **Multi-value `Set-Cookie` headers and Web `Request`/`Response` interoperability.**
+   - **`Set-Cookie` arrays.** In `sendApiResult` (`scripts/apiRoutes.js` and `NODE_ADAPTER_HOST_SOURCE` in `build.js`), accept `string[]` values for `Set-Cookie` (case-insensitively) in `result.headers` so login and OAuth callbacks setting session + state/CSRF cookies deliver every cookie. Reject non-string array elements and header names/values containing CR or LF characters.
+   - **`context.toRequest()`.** Add a lazy, zero-dependency `toRequest()` method on the frozen API request context that returns a standard Web `Request` constructed from the incoming method, headers, full URL (using the `Host` header with a `localhost` fallback), and the already-read body (omitted for `GET` and `HEAD`). Handlers that use the plain context pay zero allocation cost.
+   - **Returning a Web `Response`.** Teach `sendApiResult` to recognize `result instanceof Response`: forward `result.status`, preserve multi-value cookies via `result.headers.getSetCookie()`, forward remaining headers, and write `Buffer.from(await result.arrayBuffer())` so JSON, text, redirects, and binary payloads from any Fetch-standard library (`export default (ctx) => auth.handler(ctx.toRequest())`) work identically in `wizz dev` and `dist/server.mjs`.
+2. **Dynamic (`[param].js`) and catch-all (`[...path].js`) API routes.**
+   - **Convention and precedence.** Under `src/server/api/`, `[id].js` matches one non-empty path segment and `[...all].js` (valid only as the terminal file segment) matches one or more remaining segments. Resolution stays deterministic and filesystem-free: **1. exact static `Map` lookup** (`O(1)`, unchanged for static routes) → **2. segment-by-segment static/dynamic match** (static segment outranks `[param]` at each depth) → **3. longest-prefix catch-all `[...all]`** (so `src/server/api/auth/index.js` can optionally claim bare `/api/auth` while `src/server/api/auth/[...all].js` claims `/api/auth/*`).
+   - **`context.params`.** Expose matched parameters on a frozen, null-prototype `context.params` object (`Object.freeze(Object.assign(Object.create(null), ...))`), for example `{ id: '42' }` or `{ all: 'sign-in/email' }` (`{}` on static routes). Parameter names inside brackets must be valid JS identifiers (`[A-Za-z_$][A-Za-z0-9_$]*`) and must not be `__proto__`, `constructor`, or `prototype`.
+   - **Ambiguity and syntax refusals.** Two dynamic parameters at the same directory level (`[id].js` beside `[slug].js`), two catch-alls in the same directory, a non-terminal catch-all directory (`[...all]/more.js`), or malformed brackets (`[].js`, `[id.js`) fail route discovery naming the offending files and write an empty `apiRoutes.js` manifest, matching Milestone 21's collision rule. `_`-prefixed files and directories remain private helpers and never route.
+3. **Production `node_modules` deployment contract (`--adapter node`).**
+   - **No server bundling.** Wizz still does not bundle `node_modules/` into `dist/`. Document the two-case deployment rule clearly: when `src/server/**` uses only Node built-ins and relative modules, `dist/` remains standalone; when `src/server/**` imports npm packages (`postgres`, `better-auth`), deploy `package.json` and the lockfile beside `dist/` and run `npm ci --omit=dev` before `node dist/server.mjs`.
+   - **Tooling visibility.** Have `project_overview` in `scripts/mcpTools.js` report declared `dependencies` names (names/versions only, never environment values) from a project-root `package.json` when present.
+
+- **Security review:**
+  - Route resolution operates strictly on decoded URL segments against the in-memory route tree — never a filesystem join — so `..`, encoded separators (`%2f`, `%5c`), and NUL bytes cannot reach private `_` helpers or escape `dist/server/`.
+  - `context.params` is null-prototype and frozen, and dangerous parameter identifiers (`__proto__`, `constructor`, `prototype`) are refused at discovery time.
+  - `toRequest()` reuses the body read by `readRequestBody()`, so the 1 MB `MAX_BODY_BYTES` cap (`413`) protects Fetch-based handlers automatically.
+  - Header serialization rejects `\r` and `\n` to prevent response-splitting/header injection, and any handler or `Response` body rejection still answers the fixed `500 {"error":"Internal server error"}` with details logged server-side only.
+- **Test adjacent to the code:**
+  - `scripts/apiRoutes.test.js`: `Set-Cookie` string arrays, header CR/LF rejection, `ctx.toRequest()` round-trips (`GET`/`HEAD`/`POST`, query strings, headers, body limit inheritance), `Response` returns (status, `getSetCookie()` multi-cookie preservation, binary `Uint8Array`, redirects), route precedence (static > `[param]` > `[...all]`), collision and malformed-bracket refusals, null-prototype frozen `ctx.params`, and traversal/encoding probes.
+  - `test/dev.test.js` and spawned `dist/server.mjs` tests: end-to-end parity between `wizz dev` and `wizz build --adapter node` for a Fetch-style auth handler on `/api/auth/[...all]` issuing multiple `Set-Cookie` headers and reading a `.env.server` secret.
+- **Docs:** `README.md` (Server API Routes: dynamic/catch-all routes, `context.params`, `context.toRequest()`, returning `Response`, multi-cookie headers, and deploying with `node_modules`), `STRUCTURE.md`, MCP `dev_workflow` and `project_overview`, and `CHANGELOG.md`.
+
+**Done when:** an application with `postgres` and a Fetch-based auth handler mounted at `src/server/api/auth/[...all].js` (`export default (ctx) => auth.handler(ctx.toRequest())`) serves `/api/auth/sign-in/email` and `/api/auth/get-session` with multiple `Set-Cookie` headers preserved in both `wizz dev` and `node dist/server.mjs`, static routes outrank dynamic ones, ambiguous bracket routes fail the build cleanly, and Wizz's own `package.json` still has zero dependencies.
+
+**Version impact:**
+- **Compiler minor.** Additive API routing conventions, request/response capabilities, and node-adapter host parity; `package.json` moves in lockstep.
+- **Syntax and output unchanged.** No `.wizz` grammar or generated component output changes.
+
+**Out of scope, deliberately:**
+- **Bundling server `node_modules/` into `dist/`.** Keeps Wizz out of CJS-to-ESM bundling, conditional `exports` resolution, and native addon packaging.
+- **Dynamic page routes (`src/pages/blog/[slug].wizz`).** Client router matching, SSR route manifest shapes, and hydration contracts for parameterized pages deserve their own dedicated milestone.
+- **Framework-owned sessions, auth, or ORM layers.** Those remain application-level packages per the Development Server Decision.
+
+## 31. Client JavaScript Modules & Import-Map Package Support
+
+**Goal:** Today `.wizz` `<script>` blocks can only import other `.wizz` components (`componentImportExtractor.js`). Any other static `import` — whether a shared project helper (`import { formatDate } from '../lib/date.js'`) or a browser npm package (`import confetti from 'canvas-confetti'`) — stays in `rawScript` and is emitted inside `function mountComponent()`, failing with a JavaScript `SyntaxError` on the client and `WIZZ-G021` on the server target, while `build.js` never copies non-server `.js` files from `src/` into `dist/`. Unlock shared client `.js`/`.mjs` modules and browser npm packages through standard ES modules and browser-native `<script type="importmap">` — without adding a bundler or any external dependency to Wizz.
+
+Suggested order (each step ships on its own):
+
+1. **Hoist top-level ES `import` declarations out of `<script>`.**
+   - **Extraction.** Using `scriptLexer.js` (so import-shaped text inside strings, template literals, regexes, and comments is ignored, keeping issue #128's guarantee), extract all top-level non-`.wizz` ES `import` declarations: default, named (`{ a, b as c }`), namespace (`* as ns`), combined (`d, { a }`), and side-effect (`import './init.js'`) forms, multi-line statements included.
+   - **Placement across targets.** Emit hoisted JS imports at the top of generated client (`.js`), hydratable (`.hydrate.js`), and server (`.server.js`) modules beside hoisted component imports, stripping them from `rawScript` while preserving `sourceMapGenerator.js` line mappings for the remaining author script. A static `import` declaration nested inside a block or function body fails with a located parser diagnostic (dynamic `import(...)` expressions are valid anywhere and stay in `rawScript` untouched).
+   - **Bindings and reactivity.** Imported bindings are module-scoped and read-only: `stateScanner` never marks them reactive, `reservedNames.js` checks their local bound identifiers against `WIZZ-G025` (and duplicate bindings across `.wizz` and `.js` imports against `WIZZ-P068`), and statement-level assignment to an imported binding is rejected at compile time. Template expressions calling an imported function (`{formatDate(createdAt)}`) follow the existing `CallExpression` rule: they re-render whenever a reactive `let` or prop passed as an argument changes.
+2. **Client `.js`/`.mjs` modules in `src/` (outside `src/server/`).**
+   - **Build copy and compaction.** Discover `.js` and `.mjs` files under `src/` outside `src/server/` (for example `src/lib/date.js`). Copy them to their matching relative paths in `dist/` (`dist/lib/date.js`); under `--compact`, run them through `compactJs()` and report located compaction errors on malformed syntax, matching Milestone 23.
+   - **Ownership and collision guards.** Fail the build naming both files when an authored client `.js` file collides with any generated `.wizz` artifact (`src/App.js` beside `src/App.wizz`, or `<Name>.server.js` / `<Name>.hydrate.js` beside `<Name>.wizz`) or sits inside reserved output trees (`src/runtime/**`, `src/api/**`, `src/_wizz/**`). Register copied client modules in `collectOwnedOutputPaths` (`scripts/publicFiles.js`) so `public/` files can never shadow them. Non-`.wizz` files under `src/pages/` never generate routes.
+   - **Dev watcher and SSR cache-busting.** Extend `watchSourceFiles` in `scripts/dev.js` to watch client `.js`/`.mjs` files under `src/` so edits rebuild/copy and trigger SSE live reload. In `compileServer`, decorate relative `.js`/`.mjs` specifiers with `options.moduleQuery` during `wizz dev` rebuilds (mirroring child `.server.js` imports) so Node's in-process ESM cache never serves stale helper output during SSR.
+3. **Browser npm packages via `<script type="importmap">` and compile-time checks.**
+   - **Platform-standard resolution.** Bare module specifiers (`import confetti from 'canvas-confetti'`, `import { z } from 'zod'`) emit verbatim in generated modules. Evergreen browsers resolve them natively through a `<script type="importmap">` in `index.html` pointing either at vendored ESM files in `public/vendor/` (optionally pre-bundled by an application's own build script when an npm package ships CommonJS) or at an ESM CDN. Pin with a test that `compactHtml` leaves `<script type="importmap">` JSON byte-identical under `--compact`.
+   - **Import-map & builtin diagnostics (analyzer namespace).** During project builds (`build.js` and Milestone 28's `wizz check`), parse `<script type="importmap">` blocks in the located `index.html` shell (`imports` exact keys and trailing-`/` prefix keys per the HTML Import Maps specification):
+     - **Node built-in refusal:** importing a `node:*` specifier in a `.wizz` component or client `src/**/*.js` module (outside `src/server/`) is a located build **error** — browsers cannot load Node built-ins, and server secrets/filesystem code belong in `src/server/`.
+     - **Unmapped bare-specifier warning:** a bare specifier in client code that no `imports` entry in `index.html` covers produces a located build **warning** with a hint showing the `<script type="importmap">` snippet to add.
+   - **SSR behavior.** Relative client modules (`../lib/date.js`) resolve from `dist/` during `renderComponent()`. Bare specifiers installed in `node_modules/` resolve natively in Node during SSR; browser-only packages (touching `window`/`document` at evaluation time, or mapped only to browser URLs and absent from `node_modules/`) either load via `await import(...)` inside `onMount()`, or fail `renderComponent()` at request time and fall back cleanly to the client SPA shell per Milestone 13's contract.
+4. **MCP and verification-loop alignment.**
+   - Update Milestone 28's `render_component` and `simulate_component` temp-build closure so reachable relative client `.js`/`.mjs` modules under `src/` (still strictly excluding `src/server/**` and `.env*`) are copied into the temp build directory.
+   - Update `project_overview`, `language_contract`, `dev_workflow`, and `TEMPLATE_LIMITS` to report client modules, hoisted ES imports, and the import-map workflow.
+
+- **Security review:**
+  - Client module copying enforces the same lexical and realpath containment as `public/` (symlinks escaping `src/` are refused, dotfiles skipped) and never touches `src/server/**` or `.env*`.
+  - Refusing `node:*` imports in client modules prevents accidental leakage of server-only Node assumptions into browser-served `dist/` modules and strengthens Milestone 28's `--allow-exec` boundary.
+  - Import-map JSON parsing strips or ignores `__proto__` keys (using `Map` / `Object.hasOwn`) so a crafted `index.html` cannot pollute prototypes during the build check.
+- **Test adjacent to the code:**
+  - Extractor and generator tests: default, named, namespace, multi-line, and side-effect imports hoisted across client, hydratable, and server targets; imports inside strings/template literals/comments ignored; block-nested static imports rejected; reserved/duplicate bound names rejected; source-map line accuracy preserved.
+  - `build.test.js` and `test/compactBuild.test.js`: client `src/lib/*.js` copying, `--compact` minification, collision refusals (`App.js` vs `App.wizz`, `public/` shadowing), `<script type="importmap">` preservation, `node:*` client error, and unmapped bare-specifier warning (silenced once mapped in `index.html`, exact and prefix `/` forms).
+  - `test/dev.test.js` and `test/hydration.test.js`: component importing `../lib/format.js` renders on the server, hydrates with zero DOM creation, updates reactively in the browser, and reflects edits to `src/lib/format.js` on the next `wizz dev` SSR request and SSE reload.
+- **Docs:** `README.md` (sharing JavaScript modules, using browser npm packages with `<script type="importmap">`, and the `TEMPLATE_LIMITS` table), `STRUCTURE.md`, `src/compiler/README.md`, `src/compiler/parser/README.md`, `src/compiler/generator/README.md`, MCP `language_contract` and `dev_workflow`, and `CHANGELOG.md`.
+
+**Done when:** a `.wizz` page can `import { formatPrice } from '../lib/money.js'` and `import confetti from 'canvas-confetti'` (mapped in `index.html`'s `<script type="importmap">` to `/vendor/confetti.js` in `public/`), `wizz build --compact` and `wizz dev` compile, server-render, hydrate, watch, and serve it cleanly, an unmapped bare import warns with an import-map hint, a `node:fs` import in a component fails the build, and Wizz itself remains zero-dependency.
+
+**Version impact:**
+- **Syntax minor.** Non-`.wizz` top-level ES `import` declarations become part of the accepted `.wizz` `<script>` contract.
+- **Output minor.** Generated client, hydratable, and server modules emit hoisted third-party/helper `import` declarations at module top.
+- **Compiler minor.** Client `.js`/`.mjs` build copying, dev watching, SSR cache-busting, and import-map/builtin diagnostics; `package.json` moves in lockstep.
+
+**Out of scope, deliberately:**
+- **Bundling `node_modules/` or transpiling CommonJS/TypeScript inside Wizz.** Wizz stays a component compiler, not a JavaScript bundler; CommonJS npm packages meant for the browser can be pre-bundled into `public/vendor/` by the application's own tooling and referenced via `<script type="importmap">`.
+- **Rewriting bare specifiers to CDN URLs automatically.** Implicit third-party network dependencies violate Wizz's explicit security and CSP posture; `index.html`'s import map keeps every external origin author-declared.
+- **Cross-file reactivity tracking inside `.js` modules.** Reactive state (`let`) remains scoped to each `.wizz` component; imported `.js` modules provide pure functions, constants, and imperative client helpers (or evented stores wired via `onMount`/`onDestroy`).
+
 ## Later Ecosystem Work
 
 Milestones 17, 18, and 19 were the runway for this work: milestone 17 gave component state a persistent, cross-tab surface, milestone 18 made the framework a downloadable, CI-gated artifact, and milestone 19 defined the canonical project shape and a machine-readable diagnostics surface, so tooling builds on documented contracts instead of repository internals. Milestone 22 completed the MCP item this section carried.
